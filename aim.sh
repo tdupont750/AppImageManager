@@ -13,6 +13,8 @@ set -euo pipefail
 AIM_ROOT="${AIM_ROOT:-$HOME/.var/img}"
 SANDBOX_HOME=/home/sandbox
 
+# ── Globals ──────────────────────────────────────────────────────────────────
+
 # Set by parse_args and read by the cmd_* functions. Nothing else assigns them.
 COMMAND=""
 OPT_ID=""            # explicit app-id, already checked; empty = derive it (add, update)
@@ -29,26 +31,42 @@ APP_ARGS=()          # everything after --
 
 SANDBOX_ARGS=()      # bwrap arguments, set by build_sandbox_args
 
+# ── Messages ─────────────────────────────────────────────────────────────────
+
 die()  { echo "aim: $*" >&2; exit 1; }
 warn() { echo "aim: warning: $*" >&2; }
 usage_error() { echo "aim: $* (see: aim.sh --help)" >&2; exit 2; }
 
 usage() {
   cat <<'EOF'
-Usage:
-  aim.sh add <file.AppImage> [app-id]
-  aim.sh update <file.AppImage> [app-id] [-y|--yes]
-  aim.sh rollback <app-id>
-  aim.sh run <app-id> [--net] [--no-wayland] [--no-audio] [--no-gpu]
-                      [--clear-cache] [--dry-run] [-- app args...]
-  aim.sh list
-  aim.sh remove <app-id> [--purge-data]
+usage: aim.sh <command> [options]
 
-app-id: reverse-DNS style, e.g. com.example.App
-If add or update is given no app-id, it is taken from the AppImage's metadata.
-Network is disabled unless --net is given.
+apps:
+  add <file.AppImage> [<app-id>]     Extract an AppImage and store it as an app
+  update <file.AppImage> [<app-id>]  Replace an app's version, keeping its data
+    -y, --yes                        Do not ask for confirmation
+  rollback <app-id>                  Swap back to the previous version
+  remove <app-id>                    Delete an app's binaries, keep its data
+    --purge-data                     Delete its data too (always asks)
+  list                               List installed apps
+
+sandbox:
+  run <app-id> [-- <app args>...]    Run an app in the sandbox
+    --net                            Allow network access (off by default)
+    --no-wayland                     Do not expose the Wayland socket
+    --no-audio                       Do not expose the audio sockets
+    --no-gpu                         Do not expose the GPU
+    --clear-cache                    Empty the app's cache first
+    --dry-run                        Print the bwrap command, change nothing
+
+  -h, --help                         Print this help
+
+app-id is reverse-DNS style, e.g. com.example.App. If add or update is given
+none, it is taken from the AppImage's metadata.
 EOF
 }
+
+# ── Argument parsing ─────────────────────────────────────────────────────────
 
 check_id() {
   [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "invalid app-id: '${1:-}'"
@@ -115,6 +133,8 @@ parse_args() {
   esac
 }
 
+# ── AppImage format ──────────────────────────────────────────────────────────
+
 # Read an unsigned little-endian integer of $2 bytes at offset $1 of file $3.
 le_uint() {
   local off=$1 len=$2 f=$3 bytes b v=0 i
@@ -141,6 +161,8 @@ appimage_offset() {
   shnum=$(le_uint 60 2 "$f")
   echo $((shoff + shentsize * shnum))
 }
+
+# ── App ids ──────────────────────────────────────────────────────────────────
 
 is_rdns() {
   [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*){2,}$ ]]
@@ -192,6 +214,8 @@ derive_id() {
   echo "$id file-name"
 }
 
+# ── Extraction ───────────────────────────────────────────────────────────────
+
 # Extract AppImage $1 to $2/squashfs-root and check it.
 extract_image() {
   local file=$1 tmp=$2
@@ -212,6 +236,19 @@ extract_image() {
   chmod -R u+rwX,go-w "$tmp/squashfs-root"
   [[ -x "$tmp/squashfs-root/AppRun" ]] || die "extracted image has no executable AppRun"
 }
+
+# ── Prompts ──────────────────────────────────────────────────────────────────
+
+# True only on an explicit yes. End of input counts as no, so a script without
+# a terminal never agrees by accident.
+prompt_yes() {
+  local ans=""
+  ((!OPT_YES)) || return 0
+  read -r -p "$1 [y/N] " ans || true
+  [[ "$ans" == [yY] || "$ans" == [yY][eE][sS] ]]
+}
+
+# ── Command: add ─────────────────────────────────────────────────────────────
 
 cmd_add() {
   local file=$OPT_FILE id=$OPT_ID src="" dir=""
@@ -248,6 +285,8 @@ cmd_add() {
   mv "$tmp/squashfs-root" "$dir/app"
   echo "added $id -> $dir/app"
 }
+
+# ── Command: update ──────────────────────────────────────────────────────────
 
 cmd_update() {
   local file=$OPT_FILE id=$OPT_ID src="given" dir
@@ -289,12 +328,9 @@ cmd_update() {
     warn "this may be a DIFFERENT app: installed is $old_ident, new file is $new_ident"
   fi
 
-  if ((!OPT_YES)); then
-    local ans=""
-    echo "Update $id ($src) from $file."
-    read -r -p "The new version gets access to the app's existing data. Continue? [y/N] " ans || true
-    [[ "$ans" == [yY] || "$ans" == [yY][eE][sS] ]] || die "aborted, nothing changed"
-  fi
+  echo "Update $id ($src) from $file."
+  prompt_yes "The new version gets access to the app's existing data. Continue?" \
+    || die "aborted, nothing changed"
 
   # Stage on the same filesystem, so that the swap itself is only renames.
   rm -rf -- "$dir/app.new"
@@ -306,6 +342,8 @@ cmd_update() {
     || { mv -T -- "$dir/app.old" "$dir/app"; die "update failed, previous version restored"; }
   echo "updated $id (undo with: aim.sh rollback $id)"
 }
+
+# ── Command: rollback ────────────────────────────────────────────────────────
 
 # Swap binaries with the previous version. Config and data are not touched.
 cmd_rollback() {
@@ -325,6 +363,8 @@ cmd_rollback() {
   fi
 }
 
+# ── Command: list ────────────────────────────────────────────────────────────
+
 cmd_list() {
   [[ -d "$AIM_ROOT" ]] || return 0
   local d
@@ -334,12 +374,16 @@ cmd_list() {
   return 0
 }
 
+# ── Command: remove ──────────────────────────────────────────────────────────
+
 cmd_remove() {
   local id=$OPT_ID
   local dir="$AIM_ROOT/$id"
   [[ -d "$dir" ]] || die "unknown app: $id"
   if ((OPT_PURGE)); then
-    read -r -p "Delete ALL data for $id in $dir? Type the app-id to confirm: " ans
+    # Not prompt_yes: this cannot be undone, so a reflexive "y" must not do.
+    local ans=""
+    read -r -p "Delete ALL data for $id in $dir? Type the app-id to confirm: " ans || true
     [[ "$ans" == "$id" ]] || die "aborted"
     rm -rf -- "$dir"
     echo "purged $id"
@@ -348,6 +392,8 @@ cmd_remove() {
     echo "removed binaries of $id (data kept in $dir; use --purge-data to delete)"
   fi
 }
+
+# ── Sandbox policy ───────────────────────────────────────────────────────────
 
 # Set SANDBOX_ARGS for the app in $1, from the OPT_* policy options.
 # Must not write to disk: --dry-run depends on it.
@@ -443,6 +489,8 @@ build_sandbox_args() {
   SANDBOX_ARGS=("${args[@]}" --chdir "$SANDBOX_HOME" /app/AppRun "${APP_ARGS[@]}")
 }
 
+# ── Command: run ─────────────────────────────────────────────────────────────
+
 cmd_run() {
   local id=$OPT_ID
   local dir="$AIM_ROOT/$id"
@@ -472,6 +520,8 @@ cmd_run() {
   # No exec: the trap must run after the app exits.
   bwrap "${SANDBOX_ARGS[@]}"
 }
+
+# ── Main ─────────────────────────────────────────────────────────────────────
 
 main() {
   parse_args "$@"
