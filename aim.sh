@@ -5,7 +5,7 @@
 # Storage: ~/.var/img/<id>/{app,app.old,policy,icon.png,config,data,cache,state,runtime,tmp}
 # (~/.var/app is reserved for Flatpak.)
 # "app" is a directory (extracted image, sandboxed) or a regular file (original
-# image from add --unsandboxed, runs directly on the host).
+# image from add unsandboxed, runs directly on the host).
 #
 # Future work: separate unprivileged Linux account, seccomp, landlock,
 # resource limits, X11/D-Bus (deliberately not supported).
@@ -26,7 +26,7 @@ OPT_ID=""            # app-id, already checked; empty = derive it from OPT_FILE.
 OPT_FILE=""          # AppImage to add or update from, or to derive the app-id from
 FILE_VERSION=""      # version read from the file given to run, if any
 OPT_FILE_DEFAULT=0   # OPT_FILE was not given but found in the working directory
-OPT_UNSANDBOXED=0    # add
+OPT_MODE=""           # add: bwrap or unsandboxed
 OPT_YES=0            # update, --add-alias, --remove-alias
 OPT_PURGE=0          # remove
 OPT_STATUS_KEY=""    # status; empty = all of them
@@ -75,7 +75,7 @@ usage() {
 usage: aim.sh <command> [options]
 
   run [<app-id>] [-- <args>...]         Run an app
-  add [<file> [<app-id>]]               Install an AppImage
+  add <mode> [<file> [<app-id>]]        Install an AppImage
   update [<file> [<app-id>]]            Install a new version, keep data
   rollback [<app-id>]                   Swap back to the previous version
   remove [<app-id>]                     Uninstall, keep data
@@ -98,7 +98,7 @@ you can also give:
 rollback, remove and config ask first unless the id was given in full.
 
 examples:
-  aim.sh add Editor.AppImage
+  aim.sh add bwrap Editor.AppImage
   aim.sh run org.example.Editor --net
   aim.sh run editor
 
@@ -124,7 +124,7 @@ command_usage() {
     run) cat <<'EOF'
 usage: aim.sh run [<app-id>] [options] [-- <args>...]
 
-Run an installed app, in the sandbox unless it was added with --unsandboxed.
+Run an installed app, in the sandbox unless it was added with `add unsandboxed`.
 Everything after -- goes to the app.
 
   --net, --no-net          Network access, including services on localhost and
@@ -146,13 +146,14 @@ EOF
       '(sandboxed apps).'
       ;;
     add) cat <<'EOF'
-usage: aim.sh add [<file> [<app-id>]] [--unsandboxed]
+usage: aim.sh add <mode> [<file> [<app-id>]]
 
-Extract an AppImage and store it as an app that runs in the sandbox.
+Install an AppImage. The mode is required and cannot be changed later.
 
-  --unsandboxed  Store the file as is and run it without a sandbox, with FULL
-                 ACCESS to your account, files and network. Asks first if you
-                 do not name the file.
+  bwrap        Extract it and run it in a bubblewrap sandbox.
+  unsandboxed  Store the file as is and run it without a sandbox, with FULL
+               ACCESS to your account, files and network. Asks first if you
+               do not name the file.
 
 - Without a file, the only AppImage in the working directory is used.
 - Without an app-id, it is taken from the AppImage's metadata or file name, and
@@ -381,7 +382,6 @@ parse_args() {
       *) pos+=("$1"); shift; continue ;;
     esac
     case "$COMMAND $1" in
-      "add --unsandboxed") OPT_UNSANDBOXED=1 ;;
       "update -y"|"update --yes") OPT_YES=1 ;;
       "--add-alias -y"|"--add-alias --yes") OPT_YES=1 ;;
       "--remove-alias -y"|"--remove-alias --yes") OPT_YES=1 ;;
@@ -399,6 +399,16 @@ parse_args() {
     esac
     shift
   done
+
+  if [[ "$COMMAND" == add ]]; then
+    ((${#pos[@]})) || usage_error "add needs a mode: bwrap or unsandboxed"
+    case "${pos[0]}" in
+      bwrap|unsandboxed) OPT_MODE=${pos[0]} ;;
+      *) ! is_file_arg "${pos[0]}" || usage_error "add needs a mode before the file, e.g.: add bwrap ${pos[0]@Q}"
+         usage_error "unknown mode: ${pos[0]}; use bwrap or unsandboxed" ;;
+    esac
+    pos=("${pos[@]:1}")
+  fi
 
   local n=${#pos[@]}
   case "$COMMAND" in
@@ -797,7 +807,7 @@ match_app_id() {
 resolve_target() {
   ((!OPT_FILE_DEFAULT)) \
     || echo "aim: using ${OPT_FILE@Q}, the only AppImage in the working directory" >&2
-  if ((OPT_UNSANDBOXED && OPT_FILE_DEFAULT)); then
+  if [[ "$OPT_MODE" == unsandboxed ]] && ((OPT_FILE_DEFAULT)); then
     prompt_yes "Add ${OPT_FILE@Q} UNSANDBOXED, with full access to your account?" \
       || die "aborted, nothing changed"
   fi
@@ -817,7 +827,7 @@ resolve_target() {
   # shellcheck disable=SC2064
   trap "rm -rf -- $qtmp" EXIT
   # Only what derive_id reads. If the format is not supported (2), it uses the
-  # file name, like add --unsandboxed.
+  # file name, like add unsandboxed.
   unpack_metadata "$file" "$tmp/app" '*.desktop' \
     'usr/share/metainfo/*.xml' 'usr/share/appdata/*.xml' || rc=$?
   ((rc != 1)) || die "cannot read the metadata of $file, please pass the app-id"
@@ -877,7 +887,7 @@ cmd_add() {
     [[ ! -e "$dir/app.old" ]] \
       || die "$id has an interrupted update; run: aim.sh rollback $id (or remove it first)"
   fi
-  if ((OPT_UNSANDBOXED)); then
+  if [[ "$OPT_MODE" == unsandboxed ]]; then
     add_unsandboxed "$file" "$id" "$dir"
     return 0
   fi
@@ -1675,7 +1685,7 @@ cmd_run() {
 }
 
 # Run an original image directly, with the caller's environment and directory.
-# Only apps added with --unsandboxed may get here.
+# Only apps added with add unsandboxed may get here.
 run_unsandboxed() {
   local id=$1 dir=$2
   ((${#OPT_POLICY[@]} == 0 && !OPT_CLEAR_CACHE)) \

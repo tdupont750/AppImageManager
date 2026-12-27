@@ -14,9 +14,9 @@
 ## Usage
 
 ```bash
-./aim.sh add ~/Downloads/Editor.AppImage                       # app id from metadata
-./aim.sh add ~/Downloads/Editor.AppImage org.example.Editor    # explicit app id
-./aim.sh add --unsandboxed ~/Downloads/Editor.AppImage         # no sandbox, see below
+./aim.sh add bwrap ~/Downloads/Editor.AppImage                       # app id from metadata
+./aim.sh add bwrap ~/Downloads/Editor.AppImage org.example.Editor    # explicit app id
+./aim.sh add unsandboxed ~/Downloads/Editor.AppImage                 # no sandbox, see below
 ./aim.sh run org.example.Editor
 ./aim.sh run org.example.Editor --net -- file.txt   # args after -- go to the app
 ./aim.sh update ~/Downloads/Editor-2.0.AppImage       # asks first, -y to skip
@@ -87,7 +87,7 @@ cd ~/Downloads && aim add && aim run             # nothing: the only AppImage he
 
 **Nothing**: commands use the AppImage in the working directory, provided there is exactly one, and print which one that is. `status` shows everything instead if there is no AppImage or more than one; `status --all` always does. `status net` and `config reset net` mean the key `net`, so app-ids must not be the name of a `status` key.
 
-**When it asks.** A file or a part of an id could name the wrong app, and the working directory's file could claim another app's id. `rollback`, `remove` and `config` therefore ask first, unless the id was given in full. `add --unsandboxed` asks first if you did not name the file. `run`, `status` and `desktop` never ask. `--yes` does not exist for `rollback`, `remove` and `config`, and does not skip this.
+**When it asks.** A file or a part of an id could name the wrong app, and the working directory's file could claim another app's id. `rollback`, `remove` and `config` therefore ask first, unless the id was given in full. `add unsandboxed` asks first if you did not name the file. `run`, `status` and `desktop` never ask. `--yes` does not exist for `rollback`, `remove` and `config`, and does not skip this.
 
 - `remove --purge-data` has you type the id, which must be exact.
 - `update --yes` needs the file, and an exact id (for an unsandboxed app, as before).
@@ -121,7 +121,7 @@ Options go after the command. Unknown options and extra arguments are errors (ex
 
 ## Unsandboxed apps
 
-`add --unsandboxed <file> [<app-id>]` stores the original AppImage and `run` starts it directly, as if you had started the file yourself. **It gets full access to your account: files, network, D-Bus, X11, everything.** Use it only for apps you trust that do not work in the sandbox.
+`add unsandboxed <file> [<app-id>]` stores the original AppImage and `run` starts it directly, as if you had started the file yourself. **It gets full access to your account: files, network, D-Bus, X11, everything.** Use it only for apps you trust that do not work in the sandbox.
 
 - `add` and `update` pick an app-id as usual if you give none. A file can claim the id of any unsandboxed app to get its full access, so check the app and file that `update` shows before you agree. `update --yes` does not ask, and therefore requires the id.
 - `update`, `rollback`, `desktop` and `remove` work as usual. `update` never changes the mode; to switch, `remove` the app and `add` it again. `status` shows the mode.
