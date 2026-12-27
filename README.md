@@ -13,7 +13,8 @@
 ## Usage
 
 ```bash
-./aim.sh add ~/Downloads/Editor.AppImage org.example.Editor
+./aim.sh add ~/Downloads/Editor.AppImage                       # app id from metadata
+./aim.sh add ~/Downloads/Editor.AppImage org.example.Editor    # explicit app id
 ./aim.sh run org.example.Editor
 ./aim.sh run org.example.Editor --net -- file.txt   # args after -- go to the app
 ./aim.sh list
@@ -21,7 +22,13 @@
 ./aim.sh remove org.example.Editor --purge-data     # deletes everything, asks first
 ```
 
-You choose the app id. Use reverse-DNS style; letters, digits, `.`, `_` and `-` are allowed.
+App ids are reverse-DNS style; letters, digits, `.`, `_` and `-` are allowed. If you omit the id, `add` prints the one it picks, using the first of these that works:
+
+1. The AppStream `<id>` in the image's metainfo
+2. The name of its `.desktop` file, as `local.<name>` if it is not reverse-DNS
+3. The AppImage file name without version and architecture, as `local.<name>`
+
+The AppImage controls this metadata, so it could claim another app's id. For that reason `add` refuses a derived id that already has data; pass the id explicitly to reuse the data.
 
 `run` options:
 
@@ -34,7 +41,7 @@ You choose the app id. Use reverse-DNS style; letters, digits, `.`, `_` and `-` 
 | `--clear-cache` | Empty the app's cache before starting |
 | `--dry-run` | Print the `bwrap` command instead of running it |
 
-To update an app, `remove` it (without `--purge-data`) and `add` the new file under the same id.
+To update an app, `remove` it (without `--purge-data`) and `add` the new file with the same id given explicitly.
 
 ## Storage
 

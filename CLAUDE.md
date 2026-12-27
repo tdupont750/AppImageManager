@@ -27,6 +27,7 @@ Do not weaken these without asking:
 - `--share-net` only with `--net`.
 - `/app` stays read-only, and the environment stays `--clearenv` plus an explicit list.
 - Call `check_id` before building any path from an app id; those paths reach `rm -rf`.
+- Ids derived from an AppImage are attacker-controlled. They must never attach to an existing `$AIM_ROOT/<id>`; only an explicit id may reuse data.
 - Do not add steps that execute an AppImage on the host. The `--appimage-extract` fallback in `cmd_add` is the only exception, and it must warn.
 - Never touch `~/.var/app` (Flatpak).
 

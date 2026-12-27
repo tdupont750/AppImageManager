@@ -19,13 +19,14 @@ warn() { echo "aim: warning: $*" >&2; }
 usage() {
   cat <<'EOF'
 Usage:
-  aim.sh add <file.AppImage> <app-id>
+  aim.sh add <file.AppImage> [app-id]
   aim.sh run <app-id> [--net] [--no-wayland] [--no-audio] [--no-gpu]
                       [--clear-cache] [--dry-run] [-- app args...]
   aim.sh list
   aim.sh remove <app-id> [--purge-data]
 
 app-id: reverse-DNS style, e.g. com.example.App
+If add is given no app-id, it is taken from the AppImage's metadata.
 Network is disabled unless --net is given.
 EOF
 }
@@ -62,12 +63,65 @@ appimage_offset() {
   echo $((shoff + shentsize * shnum))
 }
 
+is_rdns() {
+  [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*){2,}$ ]]
+}
+
+# Turn an arbitrary name into local.<name>; fails if nothing usable is left.
+local_id() {
+  local n
+  n=$(printf '%s' "$1" | LC_ALL=C tr -cs 'A-Za-z0-9_.-' '-' | tr -s '.')
+  while [[ "$n" == [-_.]* ]]; do n=${n#?}; done
+  while [[ "$n" == *[-_.] ]]; do n=${n%?}; done
+  [[ -n "$n" ]] && echo "local.$n"
+}
+
+# Print "<id> <source>" for the extracted image $1 of AppImage file $2.
+# The image is untrusted: the caller must still validate the id and must not
+# let it select an existing app's data.
+derive_id() {
+  local root=$1 file=$2 f id text
+  local re='<id( [^>]*)?>[[:space:]]*([^<[:space:]]+)[[:space:]]*</id>'
+
+  # Metainfo, only if all files agree on one id (add-ons may ship their own).
+  local found=""
+  for f in "$root"/usr/share/metainfo/*.xml "$root"/usr/share/appdata/*.xml; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    text=$(head -c 1048576 -- "$f" | tr -d '\0')
+    [[ "$text" =~ $re ]] || continue
+    id=${BASH_REMATCH[2]%.desktop}
+    is_rdns "$id" || continue
+    [[ -z "$found" || "$found" == "$id" ]] || { found=""; break; }
+    found=$id
+  done
+  [[ -z "$found" ]] || { echo "$found metainfo"; return 0; }
+
+  # Desktop file name. Usually a symlink; only the name is used.
+  for f in "$root"/*.desktop; do
+    [[ -e "$f" || -L "$f" ]] || continue
+    id=$(basename -- "$f" .desktop)
+    is_rdns "$id" || id=$(local_id "$id") || continue
+    echo "$id desktop-file"
+    return 0
+  done
+
+  # AppImage file name without extension, version and architecture.
+  id=$(basename -- "$file")
+  id=${id%.[Aa]pp[Ii]mage}
+  id=$(printf '%s' "$id" | sed -E 's/[-_. ]+(v?[0-9]|x86_64|amd64|aarch64|arm64).*$//')
+  id=$(local_id "$id") || return 1
+  echo "$id file-name"
+}
+
 cmd_add() {
-  local file=${1:-} id=${2:-}
+  local file=${1:-} id="" src="" dir=""
   [[ -f "$file" ]] || die "no such file: $file"
-  check_id "$id"
-  local dir="$AIM_ROOT/$id"
-  [[ ! -e "$dir/app" ]] || die "$id already added (run: aim.sh remove $id)"
+  if (($# >= 2)); then
+    id=$2
+    check_id "$id"
+    dir="$AIM_ROOT/$id"
+    [[ ! -e "$dir/app" ]] || die "$id already added (run: aim.sh remove $id)"
+  fi
 
   local tmp
   tmp=$(mktemp -d)
@@ -87,6 +141,21 @@ cmd_add() {
   fi
 
   [[ -x "$tmp/squashfs-root/AppRun" ]] || die "extracted image has no executable AppRun"
+
+  if [[ -z "$id" ]]; then
+    local derived
+    derived=$(derive_id "$tmp/squashfs-root" "$file") \
+      || die "cannot determine an app-id, please pass one"
+    id=${derived% *} src=${derived##* }
+    check_id "$id"
+    dir="$AIM_ROOT/$id"
+    # The image picks this id, so it must not gain another app's data.
+    [[ ! -e "$dir/app" ]] \
+      || die "$id (from $src) is already added; remove it first or pass a different app-id"
+    [[ ! -e "$dir" && ! -L "$dir" ]] \
+      || die "$id (from $src) has existing data in $dir; to let this AppImage use it, pass the app-id explicitly"
+    echo "using app-id $id (from $src)"
+  fi
 
   mkdir -p "$dir"/{config,data,cache,state,runtime,tmp}
   mv "$tmp/squashfs-root" "$dir/app"
