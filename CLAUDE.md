@@ -44,5 +44,6 @@ Do not weaken these without asking:
 - EXIT traps fire after functions return, so they must not reference `local` variables (`set -u` aborts the trap). Expand and quote values when setting the trap.
 - `bwrap` applies mounts in argument order: mount a parent before its children.
 - Do not `exec bwrap`: the cleanup trap would never run.
+- `run` holds its lock on fd 9, a handle on the app's host directory. Keep closing it for `bwrap`, or the sandbox inherits it.
 - `update` and `rollback` swap `app`, `app.new` and `app.old` by rename. Keep every intermediate state recoverable by `rollback`.
 - `TEMP/` is gitignored local notes. Tracked files must not refer to it as if it were in the repo.

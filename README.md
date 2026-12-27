@@ -8,6 +8,7 @@
 
 - Linux, bash, coreutils, diffutils
 - `bwrap` (package `bubblewrap`)
+- `flock` (package `util-linux`)
 - `unsquashfs` (package `squashfs-tools`): optional, but see the warning under [Security notes](#security-notes)
 
 ## Usage
@@ -95,7 +96,7 @@ Everything for an app lives in `~/.var/img/<app-id>/`. Set `AIM_ROOT` to use a d
 
 The sandbox home is `/home/sandbox`. Files written there outside the directories above are lost on exit.
 
-Run only one instance of an app at a time: starting or exiting one wipes the `tmp` directory of the other.
+Only one instance of an app can run at a time; `run` refuses to start a second one.
 
 ## Sandbox policy
 

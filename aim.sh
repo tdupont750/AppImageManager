@@ -797,6 +797,12 @@ cmd_run() {
     return 0
   fi
   command -v bwrap >/dev/null 2>&1 || die "bwrap not found"
+  command -v flock >/dev/null 2>&1 || die "flock not found"
+
+  # One instance at a time: they would wipe each other's tmp. Must come before
+  # the trap, which would do just that when a second instance gives up.
+  exec 9<"$dir"
+  flock -n 9 || die "$id is already running"
 
   # Expand the path now: $dir is local and gone by the time EXIT fires.
   local qdir
@@ -811,7 +817,8 @@ cmd_run() {
 
   build_sandbox_args "$dir"
   # No exec: the trap must run after the app exits.
-  bwrap "${SANDBOX_ARGS[@]}"
+  # Close the lock: it is a handle on $dir, which the app must not inherit.
+  bwrap "${SANDBOX_ARGS[@]}" 9<&-
 }
 
 # ── Command: aliases ─────────────────────────────────────────────────────────
