@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# aim.sh - App Image Manager: run untrusted AppImages in a bubblewrap sandbox.
+# aim.sh - AppImage Manager: run untrusted AppImages in a bubblewrap sandbox.
 # See README.md and docs/ for usage and the sandbox policy.
 #
 # Storage: ~/.var/img/<id>/{app,app.old,policy,icon.png,config,data,cache,state,runtime,tmp}
