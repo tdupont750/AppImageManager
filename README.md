@@ -16,7 +16,7 @@
 ```bash
 ./aim.sh add ~/Downloads/Editor.AppImage                       # app id from metadata
 ./aim.sh add ~/Downloads/Editor.AppImage org.example.Editor    # explicit app id
-./aim.sh add --unsandboxed ~/Downloads/Editor.AppImage org.example.Editor    # no sandbox, see below
+./aim.sh add --unsandboxed ~/Downloads/Editor.AppImage         # no sandbox, see below
 ./aim.sh run org.example.Editor
 ./aim.sh run org.example.Editor --net -- file.txt   # args after -- go to the app
 ./aim.sh update ~/Downloads/Editor-2.0.AppImage       # asks first, -y to skip
@@ -85,15 +85,15 @@ Options go after the command. Unknown options and extra arguments are errors (ex
 
 ## Unsandboxed apps
 
-`add --unsandboxed <file> <app-id>` stores the original AppImage and `run` starts it directly, as if you had started the file yourself. **It gets full access to your account: files, network, D-Bus, X11, everything.** Use it only for apps you trust that do not work in the sandbox.
+`add --unsandboxed <file> [<app-id>]` stores the original AppImage and `run` starts it directly, as if you had started the file yourself. **It gets full access to your account: files, network, D-Bus, X11, everything.** Use it only for apps you trust that do not work in the sandbox.
 
-- The app-id is required, for `add` and for `update`: an AppImage must not pick an id that gives it full access.
+- `add` picks an app-id as usual if you give none. `update` requires it: otherwise a file could pick an unsandboxed app to replace, and get its full access.
 - `update`, `rollback`, `desktop` and `remove` work as usual. `update` never changes the mode; to switch, `remove` the app and `add` it again. `status` shows the mode.
 - Sandbox options, `--clear-cache` and `config set` are errors. Several instances can run at once.
 - The app keeps its data in your real home directory. `remove` does not delete that, not even with `--purge-data`.
 - Most AppImages need FUSE to start, older ones the library `libfuse.so.2`. If it is missing, try `APPIMAGE_EXTRACT_AND_RUN=1 ./aim.sh run <app-id>`, which starts more slowly.
 - If an app updates itself, aim does not ask, and `rollback` returns to the version before the last `aim.sh update`.
-- `add`, `update` and `desktop add` never execute the image. Without `unsquashfs` they cannot read its name, icon and id.
+- `add`, `update` and `desktop add` never execute the image. Without `unsquashfs` they cannot read its metadata: `add` then takes the app-id from the file name, and the menu entry gets a generic name and icon.
 
 ## Updating
 

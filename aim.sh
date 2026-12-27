@@ -65,7 +65,7 @@ usage: aim.sh <command> [options]
 apps:
   add <file.AppImage> [<app-id>]     Extract an AppImage and store it as an app
     --unsandboxed                    Store it as is and run it with full access
-                                     to your account (needs an app-id)
+                                     to your account
   update <file.AppImage> [<app-id>]  Replace an app's version, keeping its data
     -y, --yes                        Do not ask for confirmation
   rollback <app-id>                  Swap back to the previous version
@@ -103,7 +103,8 @@ shell alias (~/.bashrc and ~/.zshrc, asks for each; -y or --yes to skip):
   -h, --help                         Print this help
 
 app-id is reverse-DNS style, e.g. com.example.App. If add or update is given
-none, it is taken from the AppImage's metadata.
+none, it is taken from the AppImage's metadata or file name. To update an
+unsandboxed app, the app-id is required.
 EOF
 }
 
@@ -170,8 +171,6 @@ parse_args() {
         check_id "${pos[1]}"
         OPT_ID=${pos[1]}
       fi
-      ((!OPT_UNSANDBOXED)) || [[ -n "$OPT_ID" ]] \
-        || usage_error "add --unsandboxed needs an explicit app-id"
       ;;
     rollback|run|remove)
       ((n >= 1)) || usage_error "$COMMAND needs an app-id"
@@ -411,8 +410,24 @@ prompt_yes() {
 
 # ── Command: add ─────────────────────────────────────────────────────────────
 
+# Derive the id of a new app from its unpacked image $1 and AppImage file $2.
+# Sets id and dir of the calling function.
+pick_new_id() {
+  local derived src
+  derived=$(derive_id "$1" "$2") || die "cannot determine an app-id, please pass one"
+  id=${derived% *} src=${derived##* }
+  check_id "$id"
+  dir="$AIM_ROOT/$id"
+  # The image picks this id, so it must not gain another app's data.
+  [[ ! -e "$dir/app" ]] \
+    || die "$id (from $src) is already added; use aim.sh update FILE $id, or pass a different app-id"
+  [[ ! -e "$dir" && ! -L "$dir" ]] \
+    || die "$id (from $src) has existing data in $dir; to let this AppImage use it, pass the app-id explicitly"
+  echo "using app-id $id (from $src)"
+}
+
 cmd_add() {
-  local file=$OPT_FILE id=$OPT_ID src="" dir="" saved
+  local file=$OPT_FILE id=$OPT_ID dir="" saved
   [[ -f "$file" ]] || die "no such file: $file"
   if [[ -n "$id" ]]; then
     dir="$AIM_ROOT/$id"
@@ -434,20 +449,7 @@ cmd_add() {
 
   extract_image "$file" "$tmp"
 
-  if [[ -z "$id" ]]; then
-    local derived
-    derived=$(derive_id "$tmp/squashfs-root" "$file") \
-      || die "cannot determine an app-id, please pass one"
-    id=${derived% *} src=${derived##* }
-    check_id "$id"
-    dir="$AIM_ROOT/$id"
-    # The image picks this id, so it must not gain another app's data.
-    [[ ! -e "$dir/app" ]] \
-      || die "$id (from $src) is already added; use aim.sh update, or pass a different app-id"
-    [[ ! -e "$dir" && ! -L "$dir" ]] \
-      || die "$id (from $src) has existing data in $dir; to let this AppImage use it, pass the app-id explicitly"
-    echo "using app-id $id (from $src)"
-  fi
+  [[ -n "$id" ]] || pick_new_id "$tmp/squashfs-root" "$file"
 
   mkdir -p "$dir"/{config,data,cache,state,runtime,tmp}
   mv "$tmp/squashfs-root" "$dir/app"
@@ -456,9 +458,21 @@ cmd_add() {
   [[ -z "$saved" ]] || echo "saved settings apply: $saved"
 }
 
+# Store AppImage $1 as it is. Id $2 and app directory $3 are empty to derive them.
 add_unsandboxed() {
   local file=$1 id=$2 dir=$3 saved
   is_elf "$file" || die "not an AppImage (no ELF header): $file"
+  if [[ -z "$id" ]]; then
+    local tmp qtmp
+    tmp=$(mktemp -d)
+    printf -v qtmp '%q' "$tmp"
+    # shellcheck disable=SC2064
+    trap "rm -rf -- $qtmp" EXIT
+    unpack_metadata "$file" "$tmp/app" \
+      || { warn "cannot read the image's metadata, using its file name"
+           rm -rf -- "$tmp/app"; }
+    pick_new_id "$tmp/app" "$file"
+  fi
   mkdir -p -- "$dir"
   stage_image "$file" "$dir"
   mv -T -- "$dir/app.new" "$dir/app"
