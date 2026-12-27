@@ -9,7 +9,7 @@
 - Linux, bash, coreutils, diffutils
 - `bwrap` (package `bubblewrap`), not needed for unsandboxed apps
 - `flock` (package `util-linux`)
-- `unsquashfs` (package `squashfs-tools`): optional, but see the warning under [Security notes](#security-notes)
+- `unsquashfs` (package `squashfs-tools`), for `add`, `update` and menu entries of unsandboxed apps
 
 ## Usage
 
@@ -93,8 +93,8 @@ Options go after the command. Unknown options and extra arguments are errors (ex
 - The app keeps its data in your real home directory. `remove` does not delete that, not even with `--purge-data`.
 - Most AppImages need FUSE to start, older ones the library `libfuse.so.2`. If it is missing, try `APPIMAGE_EXTRACT_AND_RUN=1 ./aim.sh run <app-id>`, which starts more slowly.
 - If an app updates itself, aim does not ask, and `rollback` returns to the version before the last `aim.sh update`.
-- `add`, `update` and `desktop add` never execute the image of an unsandboxed app. One exception: without `unsquashfs`, `update` without an app-id recognizes an unsandboxed app only by the file name. If that does not match, it treats the file as sandboxed and [executes it to extract it](#security-notes). Pass the app-id to avoid that.
-- Without `unsquashfs`, they cannot read the metadata: the app-id then comes from the file name, and the menu entry gets a generic name and icon.
+- `add`, `update` and `desktop add` never execute the image. If they cannot read its metadata, the app-id comes from the file name, and the menu entry gets a generic name and icon.
+- Without `unsquashfs`, `rollback` still works, but warns and leaves the menu entry as it was.
 
 ## Updating
 
@@ -142,7 +142,7 @@ None of this applies to [unsandboxed apps](#unsandboxed-apps).
 ## Security notes
 
 - **One malicious unsandboxed app defeats the sandbox of all others**: it can change their files and saved settings, and this script.
-- **Without `unsquashfs`, `add` without `--unsandboxed` executes the AppImage unsandboxed** to extract it, and prints a warning. The same happens for files that are not 64-bit ELF. Install `squashfs-tools` before adding anything you do not trust.
+- An AppImage is never executed outside the sandbox, except by `run` for an unsandboxed app. `add` and `update` unpack it with `unsquashfs`, and refuse to work without it.
 - PipeWire and PulseAudio access may let an app record from your microphone, not only play sound. Use `--no-audio` if it is not needed.
 - GPU access also exposes `/sys/devices` read-only, which reveals hardware details. Use `--no-gpu` if it is not needed.
 - Menu entries are generated, not copied from the AppImage. Its name, window class and icon are used, and all three can be faked: "(AppImage)" or "(AppImage, unsandboxed)" after the name tells an entry from a native app. Your desktop decodes the icon outside the sandbox; only PNG files up to 1 MiB and 1024x1024 are used, otherwise a generic icon.

@@ -245,17 +245,28 @@ le_uint() {
   echo "$v"
 }
 
-# SquashFS offset of a type-2 AppImage = end of the ELF (ELF64 LE only).
+# SquashFS offset of a type-2 AppImage = end of the ELF (little-endian only).
 appimage_offset() {
-  local f=$1 magic class
+  local f=$1 magic class data
   magic=$(od -An -c -N4 "$f" | tr -d ' ')
   [[ "$magic" == '177ELF' ]] || return 1
   class=$(od -An -tu1 -j4 -N1 "$f" | tr -d ' ')
-  [[ "$class" == 2 ]] || return 1
+  data=$(od -An -tu1 -j5 -N1 "$f" | tr -d ' ')
+  [[ "$data" == 1 ]] || return 1
   local shoff shentsize shnum
-  shoff=$(le_uint 40 8 "$f")
-  shentsize=$(le_uint 58 2 "$f")
-  shnum=$(le_uint 60 2 "$f")
+  case "$class" in
+    1) # ELF32
+      shoff=$(le_uint 32 4 "$f")
+      shentsize=$(le_uint 46 2 "$f")
+      shnum=$(le_uint 48 2 "$f")
+      ;;
+    2) # ELF64
+      shoff=$(le_uint 40 8 "$f")
+      shentsize=$(le_uint 58 2 "$f")
+      shnum=$(le_uint 60 2 "$f")
+      ;;
+    *) return 1 ;;
+  esac
   echo $((shoff + shentsize * shnum))
 }
 
@@ -331,17 +342,23 @@ derive_id() {
 
 # ── Extraction ───────────────────────────────────────────────────────────────
 
-# Unpack AppImage $1 to directory $2 without executing it. Returns 2 if that is
-# not possible for this file or host, 1 if unpacking failed.
+# Call this before any side effect. There is no fallback: the only other way to
+# unpack an AppImage is to execute it.
+need_unsquashfs() {
+  command -v unsquashfs >/dev/null 2>&1 \
+    || die "unsquashfs not found, install squashfs-tools"
+}
+
+# Unpack AppImage $1 to directory $2 without executing it. Returns 2 if the file
+# format is not supported, 1 if unpacking failed.
 unsquash_image() {
   local off
-  command -v unsquashfs >/dev/null 2>&1 || return 2
   off=$(appimage_offset "$1") || return 2
   unsquashfs -q -f -o "$off" -d "$2" "$1" >/dev/null || return 1
 }
 
 # Unpack the stored or new image $1 of an unsandboxed app to $2, only to read
-# its metadata. Must never fall back to executing it.
+# its metadata. Prints no errors: the caller can do without.
 unpack_metadata() {
   local rc=0
   unsquash_image "$1" "$2" 2>/dev/null || rc=$?
@@ -356,13 +373,7 @@ extract_image() {
   local file=$1 tmp=$2 rc=0
   [[ -d "$tmp/squashfs-root" ]] || unsquash_image "$file" "$tmp/squashfs-root" || rc=$?
   ((rc != 1)) || die "unsquashfs failed"
-  if ((rc == 2)); then
-    warn "unsquashfs or ELF64 not available: running the AppImage UNSANDBOXED to extract it"
-    local copy="$tmp/img"
-    cp -- "$file" "$copy"
-    chmod u+x "$copy"
-    (cd "$tmp" && "$copy" --appimage-extract >/dev/null) || die "extraction failed"
-  fi
+  ((rc != 2)) || die "not a supported AppImage (no little-endian ELF header): $file"
 
   # Images may contain read-only directories, which could not be moved or deleted.
   [[ -d "$tmp/squashfs-root" ]] || die "extraction produced no files"
@@ -430,6 +441,7 @@ pick_new_id() {
 cmd_add() {
   local file=$OPT_FILE id=$OPT_ID dir="" saved
   [[ -f "$file" ]] || die "no such file: $file"
+  need_unsquashfs
   if [[ -n "$id" ]]; then
     dir="$AIM_ROOT/$id"
     [[ ! -e "$dir/app" ]] || die "$id already added (to replace it: aim.sh update FILE $id)"
@@ -488,6 +500,7 @@ add_unsandboxed() {
 cmd_update() {
   local file=$OPT_FILE id=$OPT_ID src="given" dir saved
   [[ -f "$file" ]] || die "no such file: $file"
+  need_unsquashfs
 
   local tmp qtmp
   tmp=$(mktemp -d)
@@ -495,14 +508,13 @@ cmd_update() {
   # shellcheck disable=SC2064
   trap "rm -rf -- $qtmp" EXIT
 
-  # Find out whether this is for an unsandboxed app before extract_image, which
-  # may have to execute the file.
+  # An unsandboxed app is updated with the file itself, not with its contents.
   local target=$id target_src=$src rc=0
   if [[ -z "$id" ]]; then
     unpack_metadata "$file" "$tmp/squashfs-root" || rc=$?
     ((rc == 0)) || rm -rf -- "$tmp/squashfs-root"
-    # If unpacking failed (1), extract_image reports it. If it is not possible
-    # here (2), this uses the file name.
+    # If unpacking failed (1), extract_image reports it. If the format is not
+    # supported (2), this uses the file name: it may be for an unsandboxed app.
     ((rc == 1)) || target=$(derive_id "$tmp/squashfs-root" "$file") || target=""
     target_src="from ${target##* }" target=${target% *}
     [[ -z "$target" ]] || check_id "$target"
@@ -528,7 +540,7 @@ cmd_update() {
     [[ ! -e "$dir/app.old" ]] || die "$id has an interrupted update; run: aim.sh rollback $id"
     die "$id ($src) is not installed; use aim.sh add, or pass the app-id (see aim.sh list)"
   fi
-  # Only possible if the image had to be executed to learn this id.
+  # Handled above. Checked again because an update must never switch the mode.
   ! is_image "$dir/app" \
     || die "$id ($src) is unsandboxed; to update it, pass the app-id explicitly"
 
@@ -1088,6 +1100,7 @@ write_desktop_entry() {
   # callers have none, or call this in a subshell.
   local img="$dir/app" suffix="AppImage" meta qmeta
   if is_image "$img"; then
+    need_unsquashfs
     suffix="AppImage, unsandboxed"
     meta=$(mktemp -d) || die "could not create a temporary directory"
     printf -v qmeta '%q' "$meta"
