@@ -73,6 +73,27 @@ cd ~/Downloads && aim add && aim run       # the only AppImage in this directory
 - The file could claim another app's id. `rollback`, `remove` and `config` therefore ask first (`remove --purge-data` has you type the id, as always). Scripts should pass the id.
 - If you added the app under an id of your own, its file does not lead to it; pass that id. An id taken from the file name changes if you rename the file.
 
+### Partial app-ids
+
+An app-id may be shortened to a part of it, ignoring case. The first of these that matches anything decides:
+
+1. The whole id (an exact match is used as given, with no message)
+2. The whole id, in another case
+3. The start of an id
+4. Any part of an id
+
+```bash
+./aim.sh run editor        # org.example.Editor, if nothing else matches
+./aim.sh remove exam       # asks first
+```
+
+- More than one match in the deciding step is an error (exit status 2) that lists them. Nothing matching leaves the usual "not installed" error.
+- A match is printed on stderr. `rollback`, `remove` and `config` always ask first, and `--yes` does not exist for them. `remove --purge-data` needs the exact id.
+- `update --yes` needs the exact id, as it does for an unsandboxed app. Without `--yes`, `update` asks as usual.
+- `status <app-id> <key>` needs the exact id, so that a script's `installed` check does not say yes to a part.
+- Only installed apps are matched. `add` takes the id as given.
+- Scripts should pass the full id: what a part matches changes as apps come and go.
+
 If you give neither an app-id nor a file, commands use the AppImage in the working directory, provided there is exactly one, and print which one that is:
 
 - `rollback`, `remove`, `config` and `add --unsandboxed` ask first. `update --yes` never asks, so it needs the file.

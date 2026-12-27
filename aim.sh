@@ -91,7 +91,8 @@ usage: aim.sh <command> [options]
 
 <file> is an AppImage. In place of an app-id, it only selects the installed app
 with its id. Without either, commands use the AppImage in the working directory
-if there is exactly one.
+if there is exactly one. An app-id may be shortened to a part of it, if that
+matches one installed app; rollback, remove and config ask first.
 
 examples:
   aim.sh add Editor.AppImage
@@ -125,6 +126,9 @@ Everything after -- goes to the app.
 - A file only selects the app: the installed version runs, not the file.
   If both versions are known and differ, a warning says so (sandboxed apps).
 - Without an app-id or file, the only AppImage in the working directory is used.
+- An app-id may be part of one, ignoring case, if that matches one installed
+  app: first the whole id, then its start, then any part. It is shown, and
+  run does not ask.
 EOF
       ;;
     add) cat <<'EOF'
@@ -155,6 +159,8 @@ so is the previous version, see: aim.sh rollback --help
 - Without a file, the only AppImage in the working directory is used.
 - Without an app-id, it is taken from the AppImage's metadata or file name. If
   you added the app under an id of your own, pass that.
+- An app-id may be part of one, ignoring case, if that matches one installed
+  app. It is shown, and --yes then does not apply: pass the exact id.
 EOF
       ;;
     rollback) cat <<'EOF'
@@ -166,6 +172,9 @@ Swap an app's current and previous version. Run it again to undo.
   read what the newer one saved.
 - Without an app-id or file, the only AppImage in the working directory is used.
 - It asks before using an app-id found in a file.
+- An app-id may be part of one, ignoring case, if that matches one installed
+  app: first the whole id, then its start, then any part. It is shown, and
+  it asks first.
 EOF
       ;;
     remove) cat <<'EOF'
@@ -179,6 +188,10 @@ except for a saved "net", so that nothing added later inherits network access.
 
 - Without an app-id or file, the only AppImage in the working directory is used.
 - It asks before using an app-id found in a file.
+- An app-id may be part of one, ignoring case, if that matches one installed
+  app: first the whole id, then its start, then any part. It is shown, and
+  it asks first,
+  except with --purge-data, which needs the exact id.
 - Files an unsandboxed app created elsewhere are never deleted.
 EOF
       ;;
@@ -206,6 +219,9 @@ With a key, print only its value, for use in scripts:
   desktop                   yes if it is in the application menu
   net, wayland, audio, gpu  What run uses without options, yes or no. Not for
                             unsandboxed apps.
+
+An app-id may be part of one, ignoring case, if that matches one installed app.
+With a key it must be exact, so that scripts get what they ask for.
 EOF
       ;;
     config) cat <<'EOF'
@@ -225,6 +241,9 @@ keys:
 - Settings cannot be set for an unsandboxed app.
 - Without an app-id or file, the only AppImage in the working directory is used.
 - It asks before using an app-id found in a file.
+- An app-id may be part of one, ignoring case, if that matches one installed
+  app: first the whole id, then its start, then any part. It is shown, and
+  it asks first.
 EOF
       ;;
     desktop) cat <<'EOF'
@@ -237,6 +256,9 @@ Add an installed app to the application menu, or remove it from there.
   aim.sh config --help
 - Run add again to refresh the entry, e.g. after moving this script.
 - Without an app-id or file, the only AppImage in the working directory is used.
+- An app-id may be part of one, ignoring case, if that matches one installed
+  app: first the whole id, then its start, then any part. It is shown, and
+  it does not ask.
 EOF
       ;;
     --add-alias|--remove-alias) cat <<'EOF'
@@ -686,13 +708,86 @@ check_same_app() {
 # True only on an explicit yes. End of input counts as no, so a script without
 # a terminal never agrees by accident.
 prompt_yes() {
-  local ans=""
   ((!OPT_YES)) || return 0
+  prompt_always "$1"
+}
+
+# Like prompt_yes, but --yes does not skip it.
+prompt_always() {
+  local ans=""
   read -r -p "$1 [y/N] " ans || true
   [[ "$ans" == [yY] || "$ans" == [yY][eE][sS] ]]
 }
 
-# ── Selecting an app by file ─────────────────────────────────────────────────
+# ── Selecting an app by id or file ───────────────────────────────────────────
+
+# Print what the user must confirm before $COMMAND uses app-id $1 that was not
+# given in full. Prints nothing if the command does not delete, downgrade or
+# grant anything (remove --purge-data asks for the id itself).
+confirm_text() {
+  case "$COMMAND" in
+    rollback) echo "Roll back $1 to its previous version?" ;;
+    remove) ((OPT_PURGE)) || echo "Remove $1?" ;;
+    config)
+      if [[ "$OPT_CONFIG_VERB" == set ]]; then
+        echo "Save $OPT_CONFIG_KEY=$OPT_CONFIG_VALUE for $1?"
+      else
+        echo "Reset ${OPT_CONFIG_KEY:-all saved settings} of $1?"
+      fi
+      ;;
+  esac
+}
+
+# If OPT_ID is not the exact id of an app, replace it with the installed app it
+# is part of. The first of these that matches anything decides, and more than one
+# match in it is an error: the id without regard to case, a prefix, a part.
+# Nothing matching leaves OPT_ID alone, so the usual "not installed" error shows.
+# Only reads directory names, and writes nothing.
+match_app_id() {
+  local q=$OPT_ID ql=${OPT_ID,,} d name nl tier action
+  local -a all=() hits=()
+  [[ ! -d "$AIM_ROOT/$q" || -L "$AIM_ROOT/$q" ]] || return 0
+  for d in "$AIM_ROOT"/*/; do
+    d=${d%/}
+    [[ -d "$d" && ! -L "$d" ]] || continue
+    name=${d##*/}
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && "$name" != *..* ]] || continue
+    [[ -e "$d/app" || -L "$d/app" || -e "$d/app.old" || -L "$d/app.old" ]] || continue
+    all+=("$name")
+  done
+  ((${#all[@]})) || return 0
+  for tier in same prefix part; do
+    hits=()
+    for name in "${all[@]}"; do
+      nl=${name,,}
+      case $tier in
+        same) [[ "$nl" == "$ql" ]] ;;
+        prefix) [[ "$nl" == "$ql"* ]] ;;
+        part) [[ "$nl" == *"$ql"* ]] ;;
+      esac && hits+=("$name")
+    done
+    ((${#hits[@]} == 0)) || break
+  done
+  ((${#hits[@]} > 0)) || return 0
+  if ((${#hits[@]} > 1)); then
+    echo "aim: apps matching '$q':" >&2
+    printf '  %s\n' "${hits[@]}" >&2
+    usage_error "'$q' matches more than one app"
+  fi
+
+  OPT_ID=${hits[0]}
+  check_id "$OPT_ID"
+  echo "aim: using app-id $OPT_ID (matched '$q')" >&2
+  # The id could be any app's, and a script cannot see which one it got.
+  if [[ "$COMMAND" == update ]]; then
+    ((!OPT_YES)) || usage_error "update --yes needs the exact app-id, not '$q' ($OPT_ID matched)"
+  elif [[ "$COMMAND" == remove ]] && ((OPT_PURGE)); then
+    usage_error "remove --purge-data needs the exact app-id, not '$q' ($OPT_ID matched)"
+  else
+    action=$(confirm_text "$OPT_ID")
+    [[ -z "$action" ]] || prompt_always "$action" || die "aborted, nothing changed"
+  fi
+}
 
 # If an AppImage file was given in place of an app-id, set OPT_ID from it. The
 # file is untrusted and can claim any id, so whatever deletes, downgrades or
@@ -703,6 +798,10 @@ resolve_target() {
   if ((OPT_UNSANDBOXED && OPT_FILE_DEFAULT)); then
     prompt_yes "Add ${OPT_FILE@Q} UNSANDBOXED, with full access to your account?" \
       || die "aborted, nothing changed"
+  fi
+  # With a key, status is for scripts: "installed" must not say yes to a part.
+  if [[ -n "$OPT_ID" && "$COMMAND" != add && -z "$OPT_STATUS_KEY" ]]; then
+    match_app_id
   fi
   [[ "$COMMAND" != add && "$COMMAND" != update ]] || return 0
   [[ -n "$OPT_FILE" ]] || return 0
@@ -736,23 +835,12 @@ resolve_target() {
   fi
   OPT_ID=$id
 
-  local action=""
-  case "$COMMAND" in
-    run)
-      echo "aim: running the installed $id (from $src), not the file itself" >&2
-      return 0
-      ;;
-    rollback) action="Roll back $id to its previous version?" ;;
-    # --purge-data asks for the app-id anyway.
-    remove) ((OPT_PURGE)) || action="Remove $id?" ;;
-    config)
-      if [[ "$OPT_CONFIG_VERB" == set ]]; then
-        action="Save $OPT_CONFIG_KEY=$OPT_CONFIG_VALUE for $id?"
-      else
-        action="Reset ${OPT_CONFIG_KEY:-all saved settings} of $id?"
-      fi
-      ;;
-  esac
+  if [[ "$COMMAND" == run ]]; then
+    echo "aim: running the installed $id (from $src), not the file itself" >&2
+    return 0
+  fi
+  local action
+  action=$(confirm_text "$id")
   echo "aim: using app-id $id (from $src)" >&2
   [[ -z "$action" ]] || prompt_yes "$action" || die "aborted, nothing changed"
 }
