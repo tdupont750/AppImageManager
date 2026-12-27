@@ -71,21 +71,20 @@ usage() {
   cat <<'EOF'
 usage: aim.sh <command> [options]
 
-  run [<app-id|file>] [-- <args>...]     Run an app
-  add [<file> [<app-id>]]                Install an AppImage
-  update [<file> [<app-id>]]             Install a new version, keep the data
-  rollback <app-id|file>                 Swap back to the previous version
-  remove <app-id|file>                   Uninstall, keep the data
+  run [<app-id|file>] [-- <args>...]       Run an app
+  add [<file> [<app-id>]]                  Install an AppImage
+  update [<file> [<app-id>]]               Install a new version, keep the data
+  rollback <app-id|file>                   Swap back to the previous version
+  remove <app-id|file>                     Uninstall, keep the data
 
-  list                                   List installed apps
-  status [<app-id|file> [<key>]]         Show the setup, or one app
-  config set <app-id|file> <key> <yes|no>
-                                         Save a sandbox setting
-  config reset <app-id|file> [<key>]     Forget one or all saved settings
-  desktop add [<app-id|file>]            Add to the application menu
-  desktop remove <app-id|file>           Remove from the menu
+  list                                     List installed apps
+  status [<app-id|file> [<key>]]           Show the setup, or one app
+  config set <app-id|file> <key> <yes|no>  Save a sandbox setting
+  config reset <app-id|file> [<key>]       Forget one or all saved settings
+  desktop add [<app-id|file>]              Add to the application menu
+  desktop remove <app-id|file>             Remove from the menu
 
-  --add-alias, --remove-alias            Manage the shell alias "aim"
+  --add-alias, --remove-alias              Manage the shell alias "aim"
 
 <file> is an AppImage. In place of an app-id, it only selects the installed app
 with its id. run, add, update and desktop add default to the only AppImage in
