@@ -75,10 +75,13 @@ usage() {
 usage: aim.sh <command> [options]
 
   run [<app-id>] [-- <args>...]         Run an app
-  add <mode> [<file> [<app-id>]]        Install an AppImage
+  add bwrap [<file> [<app-id>]]         Install, run in a sandbox
+  add unsandboxed [<file> [<app-id>]]   Install, run with FULL ACCESS
   update [<file> [<app-id>]]            Install a new version, keep data
   rollback [<app-id>]                   Swap back to the previous version
-  remove <mode> [<app-id>]              Delete the app, its data, or both
+  remove app-only [<app-id>]            Delete the app, keep its data
+  remove data-only [<app-id>]           Delete data and settings, keep the app
+  remove purge [<app-id>]               Delete the app and its data
 
   list                                  List installed apps
   status [<app-id>] [<key>]             Show the setup, or one app
@@ -95,7 +98,8 @@ you can also give:
   - an AppImage file: it only selects the installed app with its id
   - a part of an id, ignoring case: first the whole id, then its start, then
     any part. It must match exactly one app.
-rollback, remove and config ask first unless the id was given in full.
+rollback, remove app-only and config ask first unless the id was given in full.
+remove data-only and remove purge need the full id and have you type it.
 
 examples:
   aim.sh add bwrap Editor.AppImage
