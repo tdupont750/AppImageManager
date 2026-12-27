@@ -69,7 +69,7 @@ cd ~/Downloads && aim add && aim run       # the only AppImage in this directory
 ```
 
 - An argument is a file if it contains a `/` or ends in `.AppImage` (in any case). App ids therefore must not end in `.AppImage`.
-- **The file only selects the installed app.** `run` starts the installed version, even if the file is a newer one, and never adds anything.
+- **The file only selects the installed app.** `run` starts the installed version, even if the file is a newer one, and never adds anything. For a sandboxed app, `run` warns on stderr if the file's version (from its desktop file or metainfo) differs from the installed one.
 - The file could claim another app's id. `rollback`, `remove` and `config` therefore ask first (`remove --purge-data` has you type the id, as always). Scripts should pass the id.
 - If you added the app under an id of your own, its file does not lead to it; pass that id. An id taken from the file name changes if you rename the file.
 

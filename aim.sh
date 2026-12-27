@@ -24,6 +24,7 @@ OPT_HELP_TOPIC=""    # help; a command, empty = the overview
 OPT_ID=""            # app-id, already checked; empty = derive it from OPT_FILE.
                      # resolve_target does that for all but add and update
 OPT_FILE=""          # AppImage to add or update from, or to derive the app-id from
+FILE_VERSION=""      # version read from the file given to run, if any
 OPT_FILE_DEFAULT=0   # OPT_FILE was not given but found in the working directory
 OPT_UNSANDBOXED=0    # add
 OPT_YES=0            # update, --add-alias, --remove-alias
@@ -122,6 +123,7 @@ Everything after -- goes to the app.
 - These options override saved settings, see: aim.sh config --help
 - An unsandboxed app takes only --dry-run and --gui-errors.
 - A file only selects the app: the installed version runs, not the file.
+  If both versions are known and differ, a warning says so (sandboxed apps).
 - Without an app-id or file, the only AppImage in the working directory is used.
 EOF
       ;;
@@ -587,6 +589,28 @@ derive_id() {
   echo "$id file-name"
 }
 
+# Print the version of the unpacked image $1, or nothing if it has none or it
+# is not plain. Untrusted: only to be printed, never used in a path.
+read_version() {
+  local root=$1 f text v=""
+  local dre=$'(^|\n)X-AppImage-Version=([^\n]*)'
+  local mre='<release[^>]*[[:space:]]version="([^"]*)"'
+  for f in "$root"/*.desktop; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    text=$(head -c 1048576 -- "$f" | tr -d '\0')
+    [[ "$text" =~ $dre ]] && { v=${BASH_REMATCH[2]}; break; }
+  done
+  if [[ -z "$v" ]]; then
+    for f in "$root"/usr/share/metainfo/*.xml "$root"/usr/share/appdata/*.xml; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      text=$(head -c 1048576 -- "$f" | tr -d '\0')
+      [[ "$text" =~ $mre ]] && { v=${BASH_REMATCH[1]}; break; }
+    done
+  fi
+  [[ "$v" =~ ^[A-Za-z0-9._+~-]{1,64}$ ]] && printf '%s\n' "$v"
+  return 0
+}
+
 # ── Extraction ───────────────────────────────────────────────────────────────
 
 # Call this before any side effect. There is no fallback: the only other way to
@@ -698,6 +722,7 @@ resolve_target() {
   ((rc != 1)) || die "cannot read the metadata of $file, please pass the app-id"
   derived=$(derive_id "$tmp/app" "$file") \
     || die "cannot determine an app-id from $file, please pass one"
+  [[ "$COMMAND" != run ]] || FILE_VERSION=$(read_version "$tmp/app")
   # Not left to the trap: run sets its own, or replaces this process.
   rm -rf -- "$tmp"
   trap - EXIT
@@ -1508,6 +1533,15 @@ cmd_run() {
     unsandboxed) run_unsandboxed "$id" "$dir"; return 0 ;;
     *) die "$id is not installed (aim.sh add)" ;;
   esac
+
+  # Only sandboxed apps: reading an unsandboxed one's version needs an unpack.
+  if [[ -n "$FILE_VERSION" ]]; then
+    local installed
+    installed=$(read_version "$dir/app")
+    if [[ -n "$installed" && "$installed" != "$FILE_VERSION" ]]; then
+      echo "aim: file is $FILE_VERSION, installed is $installed; running installed. To switch: aim.sh update" >&2
+    fi
+  fi
 
   local key
   resolve_policy "$dir"
