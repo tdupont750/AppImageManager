@@ -19,7 +19,7 @@ SANDBOX_HOME=/home/sandbox
 COMMAND=""
 OPT_ID=""            # explicit app-id, already checked; empty = derive it (add, update)
 OPT_FILE=""          # add, update
-OPT_YES=0            # update
+OPT_YES=0            # update, --add-alias, --remove-alias
 OPT_PURGE=0          # remove
 OPT_STATUS_KEY=""    # status; empty = the full table
 OPT_CONFIG_VERB=""   # config: set or reset
@@ -74,6 +74,10 @@ sandbox:
                                      Keys: net, wayland, audio, gpu. A run
                                      option overrides the saved setting.
 
+shell alias (~/.bashrc and ~/.zshrc, asks for each; -y or --yes to skip):
+  --add-alias                        Add the alias "aim" for this script
+  --remove-alias                     Remove it
+
   -h, --help                         Print this help
 
 app-id is reverse-DNS style, e.g. com.example.App. If add or update is given
@@ -102,6 +106,7 @@ parse_args() {
   shift || true
   case "$COMMAND" in
     add|update|rollback|run|config|list|status|remove) ;;
+    --add-alias|--remove-alias) ;;
     -h|--help|help) COMMAND=help; return 0 ;;
     *) echo "aim: unknown command: $COMMAND" >&2; usage >&2; exit 2 ;;
   esac
@@ -115,6 +120,8 @@ parse_args() {
     esac
     case "$COMMAND $1" in
       "update -y"|"update --yes") OPT_YES=1 ;;
+      "--add-alias -y"|"--add-alias --yes") OPT_YES=1 ;;
+      "--remove-alias -y"|"--remove-alias --yes") OPT_YES=1 ;;
       "remove --purge-data") OPT_PURGE=1 ;;
       "run --net"|"run --wayland"|"run --audio"|"run --gpu")
         OPT_POLICY[${1#--}]=yes ;;
@@ -183,8 +190,8 @@ parse_args() {
         esac
       fi
       ;;
-    list)
-      ((n == 0)) || usage_error "unexpected argument for list: ${pos[0]}"
+    list|--add-alias|--remove-alias)
+      ((n == 0)) || usage_error "unexpected argument for $COMMAND: ${pos[0]}"
       ;;
   esac
 }
@@ -807,6 +814,57 @@ cmd_run() {
   bwrap "${SANDBOX_ARGS[@]}"
 }
 
+# ── Command: aliases ─────────────────────────────────────────────────────────
+
+# The trailing marker tells our line apart from an alias the user wrote.
+ALIAS_RE='^alias aim=.* # aim-alias$'
+
+# Quoted twice: the shell strips one level when it defines the alias and the
+# other when it runs it.
+alias_line() {
+  local q
+  printf -v q '%q' "$(realpath -- "${BASH_SOURCE[0]}")"
+  printf 'alias aim=%q # aim-alias\n' "$q"
+}
+
+cmd_add_alias() {
+  local line rc added=0
+  line=$(alias_line)
+  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+    if [[ ! -f "$rc" ]]; then
+      echo "skipping $rc (not found)"
+    elif grep -qxF -- "$line" "$rc"; then
+      echo "alias already in $rc"
+    elif grep -q -- "$ALIAS_RE" "$rc"; then
+      warn "the alias in $rc points to another path; run --remove-alias, then --add-alias"
+    elif prompt_yes "Add the alias \"aim\" to $rc?"; then
+      # Do not join our line to an unterminated last one.
+      [[ -z "$(tail -c 1 -- "$rc")" ]] || echo >> "$rc"
+      printf '%s\n' "$line" >> "$rc"
+      echo "added alias to $rc"
+      added=1
+    else
+      echo "skipped $rc"
+    fi
+  done
+  ((!added)) || echo "open a new shell to use it"
+}
+
+cmd_remove_alias() {
+  local rc
+  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+    if [[ ! -f "$rc" ]] || ! grep -q -- "$ALIAS_RE" "$rc"; then
+      echo "no alias in $rc"
+    elif prompt_yes "Remove the alias \"aim\" from $rc?"; then
+      # Startup files are often symlinks into a dotfiles repo; keep the link.
+      sed -i --follow-symlinks "/$ALIAS_RE/d" "$rc"
+      echo "removed alias from $rc"
+    else
+      echo "skipped $rc"
+    fi
+  done
+}
+
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 main() {
@@ -820,6 +878,8 @@ main() {
     list) cmd_list ;;
     status) cmd_status ;;
     remove) cmd_remove ;;
+    --add-alias) cmd_add_alias ;;
+    --remove-alias) cmd_remove_alias ;;
     help) usage ;;
     *) die "unhandled command: $COMMAND (internal bug)" ;;
   esac

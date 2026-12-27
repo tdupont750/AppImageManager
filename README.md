@@ -28,6 +28,15 @@
 ./aim.sh remove org.example.Editor --purge-data     # deletes everything, asks first
 ```
 
+To type `aim` instead of the script's path:
+
+```bash
+./aim.sh --add-alias       # adds a marked line to ~/.bashrc and ~/.zshrc, asks for each
+./aim.sh --remove-alias    # removes it again
+```
+
+These edit only startup files that already exist, and are the only commands that write outside the storage directory and temporary files. If you move the script, run both again, removing first.
+
 App ids are reverse-DNS style; letters, digits, `.`, `_` and `-` are allowed. If you omit the id, `add` and `update` show the one they pick, using the first of these that works:
 
 1. The AppStream `<id>` in the image's metainfo
