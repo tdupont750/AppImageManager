@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # aim.sh - AppImageMan: run untrusted AppImages in a bubblewrap sandbox.
-# See TEMP/CONCEPT.md for the design.
+# See README.md for usage and the sandbox policy.
 #
 # Storage: ~/.var/img/<id>/{app,config,data,cache,state,runtime,tmp}
 # (~/.var/app is reserved for Flatpak.)
@@ -245,7 +245,11 @@ cmd_run() {
     return 0
   fi
 
-  trap wipe_tmp EXIT
+  # Expand the path now: $dir is local and gone by the time EXIT fires.
+  local qdir
+  printf -v qdir '%q' "$dir"
+  # shellcheck disable=SC2064
+  trap "rm -rf -- $qdir/runtime $qdir/tmp" EXIT
   # No exec: the trap must run after the app exits.
   bwrap "${args[@]}"
 }
