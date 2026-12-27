@@ -1,4 +1,4 @@
-# aim: AppImageMan
+# aim: App Image Manager
 
 `aim.sh` runs untrusted AppImages in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox. Each app gets its own persistent storage, no access to your home directory, and no network unless you allow it.
 
