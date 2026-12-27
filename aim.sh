@@ -27,6 +27,7 @@ OPT_FILE=""          # AppImage to add or update from, or to derive the app-id f
 FILE_VERSION=""      # version read from the file given to run, if any
 OPT_FILE_DEFAULT=0   # OPT_FILE was not given but found in the working directory
 OPT_MODE=""           # add: bwrap or unsandboxed
+OPT_NO_DESKTOP=0     # add
 OPT_YES=0            # update, --add-alias, --remove-alias
 OPT_REMOVE=""        # remove: app-only, data-only or purge
 OPT_STATUS_KEY=""    # status; empty = all of them
@@ -150,15 +151,19 @@ EOF
       '(sandboxed apps).'
       ;;
     add) cat <<'EOF'
-usage: aim.sh add <mode> [<file> [<app-id>]]
+usage: aim.sh add <mode> [<file> [<app-id>]] [--no-desktop]
 
-Install an AppImage. The mode is required and cannot be changed later.
+Install an AppImage and add it to the application menu. The mode is required
+and cannot be changed later.
 
   bwrap        Extract it and run it in a bubblewrap sandbox.
   unsandboxed  Store the file as is and run it without a sandbox, with FULL
                ACCESS to your account, files and network. Asks first if you
                do not name the file.
 
+  --no-desktop  Do not add a menu entry, see: aim.sh desktop --help
+
+- If the menu entry cannot be written, the app is still added, with a warning.
 - Without a file, the only AppImage in the working directory is used.
 - Without an app-id, it is taken from the AppImage's metadata or file name, and
   refused if that id already has data. Pass the id to use that data.
@@ -389,6 +394,7 @@ parse_args() {
       *) pos+=("$1"); shift; continue ;;
     esac
     case "$COMMAND $1" in
+      "add --no-desktop") OPT_NO_DESKTOP=1 ;;
       "update -y"|"update --yes") OPT_YES=1 ;;
       "--add-alias -y"|"--add-alias --yes") OPT_YES=1 ;;
       "--remove-alias -y"|"--remove-alias --yes") OPT_YES=1 ;;
@@ -894,6 +900,7 @@ pick_new_id() {
 cmd_add() {
   local file=$OPT_FILE id=$OPT_ID dir="" saved
   [[ -f "$file" ]] || die "no such file: $file"
+  ((OPT_NO_DESKTOP)) || desktop_precheck
   need_unsquashfs
   if [[ -n "$id" ]]; then
     dir="$AIM_ROOT/$id"
@@ -922,6 +929,7 @@ cmd_add() {
   echo "added $id -> $dir/app"
   saved=$(saved_settings "$dir")
   [[ -z "$saved" ]] || echo "saved settings apply: $saved"
+  add_desktop_entry "$id"
 }
 
 # Store AppImage $1 as it is. Id $2 and app directory $3 are empty to derive them.
@@ -946,6 +954,7 @@ add_unsandboxed() {
   warn "$id is UNSANDBOXED: it runs with full access to your account, files and network"
   saved=$(saved_settings "$dir")
   [[ -z "$saved" ]] || warn "saved settings do not apply to it: $saved"
+  add_desktop_entry "$id"
 }
 
 # ── Command: update ──────────────────────────────────────────────────────────
@@ -1616,6 +1625,26 @@ StartupWMClass=$class
 X-AIM-Dir=$dir
 EOF
   } || { rm -f -- "$tmp"; die "could not write $entry"; }
+}
+
+# Fail before add changes anything if the menu entry could never be written.
+desktop_precheck() {
+  local root script
+  if ! { root=$(realpath -m -- "$AIM_ROOT") && script=$(script_path); }; then
+    die "cannot resolve the paths for a menu entry; pass --no-desktop to skip it"
+  fi
+  (check_desktop_path "$root" && check_desktop_path "$script") \
+    || die "pass --no-desktop to add the app without a menu entry"
+}
+
+# After add, which has succeeded by now: only warn on errors.
+add_desktop_entry() {
+  ((!OPT_NO_DESKTOP)) || return 0
+  if (write_desktop_entry "$1"); then
+    echo "wrote $(desktop_file "$1")"
+  else
+    warn "could not add the menu entry of $1; to retry: aim.sh desktop add $1"
+  fi
 }
 
 # After a version swap, which has succeeded by now: only warn on errors.

@@ -12,7 +12,7 @@ shellcheck aim.sh
 AIM_ROOT=<temp dir> ./aim.sh run <id> --dry-run   # needs <temp dir>/<id>/app/AppRun, executable
 ```
 
-- Always set `AIM_ROOT` to a temp dir when testing, so real app data is not touched. Set `XDG_DATA_HOME` to one too, or `desktop add` writes to the real menu.
+- Always set `AIM_ROOT` to a temp dir when testing, so real app data is not touched. Set `XDG_DATA_HOME` to one too, or `add` and `desktop add` write to the real menu (or pass `add --no-desktop`).
 - `--dry-run` returns before the cleanup trap and the `bwrap` call. To cover those, put a stub `bwrap` first on `PATH` and do a normal `run`.
 - The devcontainer has `bwrap`, `squashfs-tools` and `shellcheck`. `bwrap --proc` fails there with "Can't mount proc" unless the container was started with `--security-opt unmask=ALL`. Do not change `aim.sh` to work around this; for tests, use a `bwrap` wrapper on `PATH` that swaps `--proc /proc` for `--ro-bind /proc /proc`.
 - Fixture AppImage: `mksquashfs src fs.sqfs`, then `cat /bin/true fs.sqfs > T.AppImage`, where `src/AppRun` is an executable script.

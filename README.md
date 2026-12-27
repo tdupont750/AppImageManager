@@ -37,7 +37,7 @@ To start an app from the application menu (KDE and other desktops):
 ./aim.sh desktop remove org.example.Editor    # remove it again
 ```
 
-The entry runs the app with its [saved settings](#saved-settings), so use `config set` to change what it may access. `update` and `rollback` refresh the entry, `remove` deletes it. If you move the script, run `desktop add` again. The paths of the script and of the storage directory may contain only ASCII letters, digits, spaces and `_./@+,:~-`.
+`add` creates the entry itself unless you pass `--no-desktop`; if the entry cannot be written, the app is still added, with a warning. The entry runs the app with its [saved settings](#saved-settings), so use `config set` to change what it may access. `update` and `rollback` refresh the entry, `remove` deletes it. If you move the script, run `desktop add` again. The paths of the script and of the storage directory may contain only ASCII letters, digits, spaces and `_./@+,:~-`.
 
 To type `aim` instead of the script's path:
 
