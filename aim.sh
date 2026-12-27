@@ -88,7 +88,7 @@ usage: aim.sh <command> [options]
   status [<app-id>] [<key>]             Show the setup, or one app
   config set [<app-id>] <key> <yes|no>  Save a sandbox setting
   config reset [<app-id>] [<key>]       Forget one or all saved settings
-  desktop add [<app-id>]                Add to the application menu
+  desktop add [<app-id>]                Add to the menu (add does it too)
   desktop remove [<app-id>]             Remove from the menu
 
   --add-alias, --remove-alias           Manage the shell alias "aim"
