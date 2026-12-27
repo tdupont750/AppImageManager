@@ -1,15 +1,16 @@
 # AppImage Manager
 
-AppImage Manager (or `aim` for millennials) is a way to manage AppImages by "installing" them into a flatpak-like folder structure, create Application Launcher entries, and **run AppImages in a sandbox** using `bwrap`.
+Easily run AppImages in a sandbox.
+
+AppImage Manager (or `aim` for millennials) is a way to manage AppImages by "installing" them into a flatpak-like folder structure, creating Application Launcher entries, and optionally running AppImages in a sandbox using `bwrap`.
 
 ![AppImage Manager](images/AppImageManager_small.png)
 
 ## Why use aim?
 
-1. An AppImage is a program from the internet with your full privileges. Run it in a box instead.
-2. Apps install, update and roll back like normal apps, get a menu entry, and keep their data in one folder per app.
-3. Everything is denied by default: home, network, D-Bus, X11. Allow only what an app needs.
-4. aim is one Bash script. No packages, daemons or runtimes. Read it, change it.
+1. **Safety**: AppImages can be dangerous because they run with full user permissions. Instead, run AppImages safely by using the same sandbox technology as flatpak. Everything is denied by default: home, network, D-Bus, X11. Allow only what an app needs.
+2. **Convenience**: AppImages do not install into your desktop. Use aim to install, update and roll back like normal apps, get a menu entry, and keep their data in one folder per app.
+3. **Simplicity**: aim is one Bash script. No packages, daemons or runtimes. Read it, change it.
 
 ## Requirements
 
