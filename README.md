@@ -1,13 +1,13 @@
 # aim: App Image Manager
 
-`aim.sh` runs untrusted AppImages in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox. Each app gets its own persistent storage, no access to your home directory, and no network unless you allow it.
+`aim.sh` runs untrusted AppImages in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox. Each app gets its own persistent storage, no access to your home directory, and no network unless you allow it. Apps you trust can also be [added unsandboxed](#unsandboxed-apps).
 
 > **Status: early.** Tested only with a synthetic AppImage in a container, not with real apps, Wayland, audio or GPU. Do not rely on it for isolation until you have verified it on your system.
 
 ## Requirements
 
 - Linux, bash, coreutils, diffutils
-- `bwrap` (package `bubblewrap`)
+- `bwrap` (package `bubblewrap`), not needed for unsandboxed apps
 - `flock` (package `util-linux`)
 - `unsquashfs` (package `squashfs-tools`): optional, but see the warning under [Security notes](#security-notes)
 
@@ -16,6 +16,7 @@
 ```bash
 ./aim.sh add ~/Downloads/Editor.AppImage                       # app id from metadata
 ./aim.sh add ~/Downloads/Editor.AppImage org.example.Editor    # explicit app id
+./aim.sh add --unsandboxed ~/Downloads/Editor.AppImage org.example.Editor    # no sandbox, see below
 ./aim.sh run org.example.Editor
 ./aim.sh run org.example.Editor --net -- file.txt   # args after -- go to the app
 ./aim.sh update ~/Downloads/Editor-2.0.AppImage       # asks first, -y to skip
@@ -71,7 +72,7 @@ The AppImage controls this metadata, so it could claim another app's id. For tha
 
 Options go after the command. Unknown options and extra arguments are errors (exit status 2), and nothing is changed. `-h` or `--help` works after any command.
 
-`status <app-id> <key>` prints a single value for use in scripts. Keys: `dir`, `installed`, `rollback`, `desktop`, `net`, `wayland`, `audio`, `gpu`. All but `dir` are `yes` or `no`; the last four are what `run` uses without options.
+`status <app-id> <key>` prints a single value for use in scripts. Keys: `dir`, `installed`, `sandbox`, `rollback`, `desktop`, `net`, `wayland`, `audio`, `gpu`. All but `dir` are `yes` or `no`; the last four are what `run` uses without options, and are an error for unsandboxed apps. `sandbox` is an error if the app is not installed.
 
 ### Saved settings
 
@@ -81,6 +82,18 @@ Options go after the command. Unknown options and extra arguments are errors (ex
 - `update` and `rollback` keep saved settings, so a new version gets them too. `update` lists them before asking.
 - `remove` forgets a saved `net`, so nothing added under that id later inherits network access. It keeps the others.
 - If a saved setting is damaged, `run` refuses to start until you `config reset` it.
+
+## Unsandboxed apps
+
+`add --unsandboxed <file> <app-id>` stores the original AppImage and `run` starts it directly, as if you had started the file yourself. **It gets full access to your account: files, network, D-Bus, X11, everything.** Use it only for apps you trust that do not work in the sandbox.
+
+- The app-id is required, for `add` and for `update`: an AppImage must not pick an id that gives it full access.
+- `update`, `rollback`, `desktop` and `remove` work as usual. `update` never changes the mode; to switch, `remove` the app and `add` it again. `status` shows the mode.
+- Sandbox options, `--clear-cache` and `config set` are errors. Several instances can run at once.
+- The app keeps its data in your real home directory. `remove` does not delete that, not even with `--purge-data`.
+- Most AppImages need FUSE to start, older ones the library `libfuse.so.2`. If it is missing, try `APPIMAGE_EXTRACT_AND_RUN=1 ./aim.sh run <app-id>`, which starts more slowly.
+- If an app updates itself, aim does not ask, and `rollback` returns to the version before the last `aim.sh update`.
+- `add`, `update` and `desktop add` never execute the image. Without `unsquashfs` they cannot read its name, icon and id.
 
 ## Updating
 
@@ -96,7 +109,7 @@ Everything for an app lives in `~/.var/img/<app-id>/`. Set `AIM_ROOT` to use a d
 
 | Directory | In the sandbox | Lifetime |
 |---|---|---|
-| `app` | `/app` (read-only) | Until `remove` |
+| `app` | `/app` (read-only). For an unsandboxed app, this is the AppImage file itself | Until `remove` |
 | `app.old` | Not mounted (previous version, for `rollback`) | Until the next `update` or `remove` |
 | `policy` | Not mounted (saved settings, out of the app's reach) | Until `config reset`; `remove` deletes only `net` |
 | `icon.png` | Not mounted (icon of the menu entry) | Until `desktop remove` or `remove` |
@@ -109,9 +122,11 @@ Everything for an app lives in `~/.var/img/<app-id>/`. Set `AIM_ROOT` to use a d
 
 The sandbox home is `/home/sandbox`. Files written there outside the directories above are lost on exit.
 
-Only one instance of an app can run at a time; `run` refuses to start a second one.
+Only one instance of a sandboxed app can run at a time; `run` refuses to start a second one.
 
 ## Sandbox policy
+
+None of this applies to [unsandboxed apps](#unsandboxed-apps).
 
 | Resource | Access |
 |---|---|
@@ -125,14 +140,17 @@ Only one instance of an app can run at a time; `run` refuses to start a second o
 
 ## Security notes
 
-- **Without `unsquashfs`, `add` executes the AppImage unsandboxed** to extract it, and prints a warning. The same happens for files that are not 64-bit ELF. Install `squashfs-tools` before adding anything you do not trust.
+- **One malicious unsandboxed app defeats the sandbox of all others**: it can change their files and saved settings, and this script.
+- **Without `unsquashfs`, `add` without `--unsandboxed` executes the AppImage unsandboxed** to extract it, and prints a warning. The same happens for files that are not 64-bit ELF. Install `squashfs-tools` before adding anything you do not trust.
 - PipeWire and PulseAudio access may let an app record from your microphone, not only play sound. Use `--no-audio` if it is not needed.
 - GPU access also exposes `/sys/devices` read-only, which reveals hardware details. Use `--no-gpu` if it is not needed.
-- Menu entries are generated, not copied from the AppImage. Its name, window class and icon are used, and all three can be faked: "(AppImage)" after the name tells an entry from a native app. Your desktop decodes the icon outside the sandbox; only PNG files up to 1 MiB and 1024x1024 are used, otherwise a generic icon.
+- Menu entries are generated, not copied from the AppImage. Its name, window class and icon are used, and all three can be faked: "(AppImage)" or "(AppImage, unsandboxed)" after the name tells an entry from a native app. Your desktop decodes the icon outside the sandbox; only PNG files up to 1 MiB and 1024x1024 are used, otherwise a generic icon.
 - With network access the app shares the host network, including services on localhost and your LAN.
 - There is no seccomp filter and there are no resource limits. The host kernel is shared. For highly suspicious software, use a disposable VM.
 
 ## Limitations
+
+The first, second and last apply only to sandboxed apps.
 
 - No X11, so X11-only apps will not start.
 - No D-Bus, so portals, notifications and file choosers that depend on it will not work.

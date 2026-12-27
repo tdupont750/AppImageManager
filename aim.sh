@@ -4,6 +4,8 @@
 #
 # Storage: ~/.var/img/<id>/{app,app.old,policy,icon.png,config,data,cache,state,runtime,tmp}
 # (~/.var/app is reserved for Flatpak.)
+# "app" is a directory (extracted image, sandboxed) or a regular file (original
+# image from add --unsandboxed, runs directly on the host).
 #
 # Future work: separate unprivileged Linux account, seccomp, landlock,
 # resource limits, X11/D-Bus (deliberately not supported).
@@ -19,6 +21,7 @@ SANDBOX_HOME=/home/sandbox
 COMMAND=""
 OPT_ID=""            # explicit app-id, already checked; empty = derive it (add, update)
 OPT_FILE=""          # add, update
+OPT_UNSANDBOXED=0    # add
 OPT_YES=0            # update, --add-alias, --remove-alias
 OPT_PURGE=0          # remove
 OPT_STATUS_KEY=""    # status; empty = the full table
@@ -61,6 +64,8 @@ usage: aim.sh <command> [options]
 
 apps:
   add <file.AppImage> [<app-id>]     Extract an AppImage and store it as an app
+    --unsandboxed                    Store it as is and run it with full access
+                                     to your account (needs an app-id)
   update <file.AppImage> [<app-id>]  Replace an app's version, keeping its data
     -y, --yes                        Do not ask for confirmation
   rollback <app-id>                  Swap back to the previous version
@@ -69,10 +74,10 @@ apps:
   list                               List installed apps
   status [<app-id> [<key>]]          Show the setup, or one app and its settings
                                      With a key, print only its value: dir,
-                                     installed, rollback, desktop, or a
-                                     setting (below)
+                                     installed, sandbox, rollback, desktop,
+                                     or a setting (below)
 
-sandbox:
+sandbox (an --unsandboxed app takes no options but --dry-run and --gui-errors):
   run <app-id> [-- <app args>...]    Run an app in the sandbox
     --net, --no-net                  Network access (default: no)
     --wayland, --no-wayland          Wayland socket (default: yes)
@@ -136,6 +141,7 @@ parse_args() {
       *) pos+=("$1"); shift; continue ;;
     esac
     case "$COMMAND $1" in
+      "add --unsandboxed") OPT_UNSANDBOXED=1 ;;
       "update -y"|"update --yes") OPT_YES=1 ;;
       "--add-alias -y"|"--add-alias --yes") OPT_YES=1 ;;
       "--remove-alias -y"|"--remove-alias --yes") OPT_YES=1 ;;
@@ -164,6 +170,8 @@ parse_args() {
         check_id "${pos[1]}"
         OPT_ID=${pos[1]}
       fi
+      ((!OPT_UNSANDBOXED)) || [[ -n "$OPT_ID" ]] \
+        || usage_error "add --unsandboxed needs an explicit app-id"
       ;;
     rollback|run|remove)
       ((n >= 1)) || usage_error "$COMMAND needs an app-id"
@@ -212,8 +220,8 @@ parse_args() {
       fi
       if ((n == 2)); then
         case "${pos[1]}" in
-          dir|installed|rollback|desktop|net|wayland|audio|gpu) OPT_STATUS_KEY=${pos[1]} ;;
-          *) usage_error "unknown status key: ${pos[1]}; use dir, installed, rollback, desktop, net, wayland, audio or gpu" ;;
+          dir|installed|sandbox|rollback|desktop|net|wayland|audio|gpu) OPT_STATUS_KEY=${pos[1]} ;;
+          *) usage_error "unknown status key: ${pos[1]}; use dir, installed, sandbox, rollback, desktop, net, wayland, audio or gpu" ;;
         esac
       fi
       ;;
@@ -250,6 +258,24 @@ appimage_offset() {
   shentsize=$(le_uint 58 2 "$f")
   shnum=$(le_uint 60 2 "$f")
   echo $((shoff + shentsize * shnum))
+}
+
+is_elf() { [[ "$(od -An -v -tx1 -N4 -- "$1" | tr -d ' \n')" == 7f454c46 ]]; }
+
+# ── App mode ─────────────────────────────────────────────────────────────────
+
+# True if $1 (an app or app.old path) is a stored original image. Extraction
+# always produces a directory, so an image cannot choose to be unsandboxed.
+is_image() { [[ -f "$1" && ! -L "$1" ]]; }
+
+# Print sandboxed, unsandboxed, broken or none for the app path $1.
+app_mode() {
+  if [[ -L "$1" ]]; then echo broken
+  elif [[ -d "$1" && -x "$1/AppRun" ]]; then echo sandboxed
+  elif [[ -f "$1" && -x "$1" ]]; then echo unsandboxed
+  elif [[ -e "$1" ]]; then echo broken
+  else echo none
+  fi
 }
 
 # ── App ids ──────────────────────────────────────────────────────────────────
@@ -306,14 +332,31 @@ derive_id() {
 
 # ── Extraction ───────────────────────────────────────────────────────────────
 
+# Unpack AppImage $1 to directory $2 without executing it. Returns 2 if that is
+# not possible for this file or host, 1 if unpacking failed.
+unsquash_image() {
+  local off
+  command -v unsquashfs >/dev/null 2>&1 || return 2
+  off=$(appimage_offset "$1") || return 2
+  unsquashfs -q -f -o "$off" -d "$2" "$1" >/dev/null || return 1
+}
+
+# Unpack the stored or new image $1 of an unsandboxed app to $2, only to read
+# its metadata. Must never fall back to executing it.
+unpack_metadata() {
+  local rc=0
+  unsquash_image "$1" "$2" 2>/dev/null || rc=$?
+  # Read-only directories could not be deleted later.
+  [[ ! -d "$2" ]] || chmod -R u+rwX "$2" || rc=1
+  return "$rc"
+}
+
 # Extract AppImage $1 to $2/squashfs-root and check it.
 extract_image() {
-  local file=$1 tmp=$2
-  local off=""
-  if command -v unsquashfs >/dev/null 2>&1 && off=$(appimage_offset "$file"); then
-    unsquashfs -q -f -o "$off" -d "$tmp/squashfs-root" "$file" >/dev/null \
-      || die "unsquashfs failed"
-  else
+  local file=$1 tmp=$2 rc=0
+  unsquash_image "$file" "$tmp/squashfs-root" || rc=$?
+  ((rc != 1)) || die "unsquashfs failed"
+  if ((rc == 2)); then
     warn "unsquashfs or ELF64 not available: running the AppImage UNSANDBOXED to extract it"
     local copy="$tmp/img"
     cp -- "$file" "$copy"
@@ -325,6 +368,34 @@ extract_image() {
   [[ -d "$tmp/squashfs-root" ]] || die "extraction produced no files"
   chmod -R u+rwX,go-w "$tmp/squashfs-root"
   [[ -x "$tmp/squashfs-root/AppRun" ]] || die "extracted image has no executable AppRun"
+}
+
+# ── Installing versions ──────────────────────────────────────────────────────
+
+# Copy the original image $1 to app.new in app directory $2.
+stage_image() {
+  local new="$2/app.new"
+  rm -rf -- "$new"
+  { cp -T -- "$1" "$new" && chmod u+rwx,go-w -- "$new"; } \
+    || { rm -f -- "$new"; die "could not store the AppImage, nothing changed"; }
+}
+
+# Make app.new in directory $1 the current version and keep the previous one.
+swap_in() {
+  local dir=$1
+  rm -rf -- "$dir/app.old"
+  mv -T -- "$dir/app" "$dir/app.old"
+  mv -T -- "$dir/app.new" "$dir/app" \
+    || { mv -T -- "$dir/app.old" "$dir/app"; die "update failed, previous version restored"; }
+}
+
+# Compare what the installed ($1) and the new image ($2) say they are.
+check_same_app() {
+  if [[ -z "$1" || -z "$2" ]]; then
+    warn "cannot check that this is the same app: no id in the metadata"
+  elif [[ "$1" != "$2" ]]; then
+    warn "this may be a DIFFERENT app: installed is $1, new file is $2"
+  fi
 }
 
 # ── Prompts ──────────────────────────────────────────────────────────────────
@@ -346,6 +417,13 @@ cmd_add() {
   if [[ -n "$id" ]]; then
     dir="$AIM_ROOT/$id"
     [[ ! -e "$dir/app" ]] || die "$id already added (to replace it: aim.sh update FILE $id)"
+    # Otherwise a later rollback could swap in a version of the other mode.
+    [[ ! -e "$dir/app.old" ]] \
+      || die "$id has an interrupted update; run: aim.sh rollback $id (or remove it first)"
+  fi
+  if ((OPT_UNSANDBOXED)); then
+    add_unsandboxed "$file" "$id" "$dir"
+    return 0
   fi
 
   local tmp qtmp
@@ -378,11 +456,27 @@ cmd_add() {
   [[ -z "$saved" ]] || echo "saved settings apply: $saved"
 }
 
+add_unsandboxed() {
+  local file=$1 id=$2 dir=$3 saved
+  is_elf "$file" || die "not an AppImage (no ELF header): $file"
+  mkdir -p -- "$dir"
+  stage_image "$file" "$dir"
+  mv -T -- "$dir/app.new" "$dir/app"
+  echo "added $id -> $dir/app"
+  warn "$id is UNSANDBOXED: it runs with full access to your account, files and network"
+  saved=$(saved_settings "$dir")
+  [[ -z "$saved" ]] || warn "saved settings do not apply to it: $saved"
+}
+
 # ── Command: update ──────────────────────────────────────────────────────────
 
 cmd_update() {
   local file=$OPT_FILE id=$OPT_ID src="given" dir saved
   [[ -f "$file" ]] || die "no such file: $file"
+  if [[ -n "$id" ]] && is_image "$AIM_ROOT/$id/app"; then
+    update_unsandboxed "$file" "$id" "$AIM_ROOT/$id"
+    return 0
+  fi
 
   local tmp qtmp
   tmp=$(mktemp -d)
@@ -403,6 +497,9 @@ cmd_update() {
     [[ ! -e "$dir/app.old" ]] || die "$id has an interrupted update; run: aim.sh rollback $id"
     die "$id ($src) is not installed; use aim.sh add, or pass the app-id (see aim.sh list)"
   fi
+  # The image picked this id, so it must not gain full access that way.
+  ! is_image "$dir/app" \
+    || die "$id ($src) is unsandboxed; to update it, pass the app-id explicitly"
 
   # Updating to the same version would replace the rollback copy with a duplicate.
   if diff -rq --no-dereference "$dir/app" "$tmp/squashfs-root" >/dev/null 2>&1; then
@@ -410,15 +507,11 @@ cmd_update() {
     return 0
   fi
 
-  # Compare what both images say they are. A file name proves nothing.
+  # A file name proves nothing.
   [[ "$new_ident" != *" file-name" ]] || new_ident=""
   old_ident=$(derive_id "$dir/app" "") || old_ident=""
   new_ident=${new_ident% *} old_ident=${old_ident% *}
-  if [[ -z "$new_ident" || -z "$old_ident" ]]; then
-    warn "cannot check that this is the same app: no id in the metadata"
-  elif [[ "$new_ident" != "$old_ident" ]]; then
-    warn "this may be a DIFFERENT app: installed is $old_ident, new file is $new_ident"
-  fi
+  check_same_app "$old_ident" "$new_ident"
 
   echo "Update $id ($src) from $file."
   saved=$(saved_settings "$dir")
@@ -430,10 +523,40 @@ cmd_update() {
   rm -rf -- "$dir/app.new"
   mv -- "$tmp/squashfs-root" "$dir/app.new" \
     || { rm -rf -- "$dir/app.new"; die "could not store the new version, nothing changed"; }
-  rm -rf -- "$dir/app.old"
-  mv -T -- "$dir/app" "$dir/app.old"
-  mv -T -- "$dir/app.new" "$dir/app" \
-    || { mv -T -- "$dir/app.old" "$dir/app"; die "update failed, previous version restored"; }
+  swap_in "$dir"
+  echo "updated $id (undo with: aim.sh rollback $id)"
+  refresh_desktop_entry "$id"
+}
+
+# Print the id in the metadata of original image $1, using directory $2.
+image_ident() {
+  local ident
+  unpack_metadata "$1" "$2" || return 1
+  ident=$(derive_id "$2" "") || return 1
+  echo "${ident% *}"
+}
+
+update_unsandboxed() {
+  local file=$1 id=$2 dir=$3 tmp qtmp old_ident new_ident
+  is_elf "$file" || die "not an AppImage (no ELF header): $file"
+  if cmp -s -- "$dir/app" "$file"; then
+    echo "$id is already this version, nothing changed"
+    return 0
+  fi
+
+  tmp=$(mktemp -d)
+  printf -v qtmp '%q' "$tmp"
+  # shellcheck disable=SC2064
+  trap "rm -rf -- $qtmp" EXIT
+  old_ident=$(image_ident "$dir/app" "$tmp/old") || old_ident=""
+  new_ident=$(image_ident "$file" "$tmp/new") || new_ident=""
+  check_same_app "$old_ident" "$new_ident"
+
+  echo "Update $id (given) from $file."
+  prompt_yes "$id is UNSANDBOXED: the new version gets full access to your account. Continue?" \
+    || die "aborted, nothing changed"
+  stage_image "$file" "$dir"
+  swap_in "$dir"
   echo "updated $id (undo with: aim.sh rollback $id)"
   refresh_desktop_entry "$id"
 }
@@ -444,7 +567,7 @@ cmd_update() {
 cmd_rollback() {
   local id=$OPT_ID
   local dir="$AIM_ROOT/$id"
-  [[ -d "$dir/app.old" ]] || die "$id has no previous version"
+  [[ -d "$dir/app.old" ]] || is_image "$dir/app.old" || die "$id has no previous version"
   rm -rf -- "$dir/app.new"
   if [[ -e "$dir/app" ]]; then
     mv -T -- "$dir/app" "$dir/app.new"
@@ -465,7 +588,9 @@ cmd_list() {
   [[ -d "$AIM_ROOT" ]] || return 0
   local d
   for d in "$AIM_ROOT"/*/; do
-    [[ -x "${d}app/AppRun" ]] && basename "$d"
+    case "$(app_mode "${d}app")" in
+      sandboxed|unsandboxed) basename "$d" ;;
+    esac
   done
   return 0
 }
@@ -476,23 +601,31 @@ cmd_list() {
 # that is untrusted text.
 
 app_state() {
-  if [[ -x "$1/app/AppRun" ]]; then echo "installed"
-  elif [[ -e "$1/app" ]]; then echo "broken"
-  elif [[ -e "$1/app.old" ]]; then echo "interrupted update"
-  else echo "data only"
-  fi
+  case "$(app_mode "$1/app")" in
+    sandboxed) echo "installed" ;;
+    unsandboxed) echo "installed, UNSANDBOXED" ;;
+    broken) echo "broken" ;;
+    *) if [[ -e "$1/app.old" ]]; then echo "interrupted update"; else echo "data only"; fi ;;
+  esac
 }
 
 # Print the raw value of status key $2 for the app in directory $1.
 # Needs resolve_policy first.
 status_value() {
-  local dir=$1 on=0
+  local dir=$1 on=0 mode
+  mode=$(app_mode "$dir/app")
   case "$2" in
     dir) echo "$dir"; return 0 ;;
-    installed) [[ ! -x "$dir/app/AppRun" ]] || on=1 ;;
-    rollback) [[ ! -d "$dir/app.old" ]] || on=1 ;;
+    installed) [[ "$mode" != *sandboxed ]] || on=1 ;;
+    sandbox)
+      [[ "$mode" == *sandboxed ]] || die "$OPT_ID is not installed"
+      [[ "$mode" != sandboxed ]] || on=1
+      ;;
+    rollback) { [[ ! -d "$dir/app.old" ]] && ! is_image "$dir/app.old"; } || on=1 ;;
     desktop) ! owns_desktop_entry "$OPT_ID" || on=1 ;;
     *)
+      # Neither yes nor no would be true: nothing is restricted or enforced.
+      [[ "$mode" != unsandboxed ]] || die "$OPT_ID is unsandboxed, $2 does not apply"
       [[ "${POLICY[$2]}" != invalid ]] || die "$(invalid_setting "$dir" "$2")"
       echo "${POLICY[$2]}"
       return 0
@@ -504,19 +637,25 @@ status_value() {
 status_line() { printf '  %-11s %s\n' "$1:" "$2"; }
 
 status_app() {
-  local dir=$1 key note state
+  local dir=$1 key note state mode
+  mode=$(app_mode "$dir/app")
   echo "$OPT_ID:"
   status_line dir "$dir"
   state=$(app_state "$dir")
   note=""
   case "$state" in
     "interrupted update") note=" ($state, run: aim.sh rollback $OPT_ID)" ;;
-    installed) ;;
+    installed*) ;;
     *) note=" ($state)" ;;
   esac
   status_line installed "$(status_value "$dir" installed)$note"
+  case "$mode" in
+    sandboxed) status_line sandbox yes ;;
+    unsandboxed) status_line sandbox "NO (full access to your account)" ;;
+  esac
   status_line rollback "$(status_value "$dir" rollback)"
   status_line desktop "$(status_value "$dir" desktop)"
+  [[ "$mode" != unsandboxed ]] || return 0
   echo
   echo "sandbox settings:"
   for key in "${POLICY_KEYS[@]}"; do
@@ -575,6 +714,10 @@ cmd_remove() {
   local id=$OPT_ID
   local dir="$AIM_ROOT/$id"
   [[ -d "$dir" ]] || die "unknown app: $id"
+  local home_note=""
+  if is_image "$dir/app" || is_image "$dir/app.old"; then
+    home_note="note: $id ran unsandboxed; files it created elsewhere, e.g. in your home, are not deleted"
+  fi
   if ((OPT_PURGE)); then
     # Not prompt_yes: this cannot be undone, so a reflexive "y" must not do.
     local ans=""
@@ -599,6 +742,7 @@ cmd_remove() {
     saved=$(saved_settings "$dir")
     [[ -z "$saved" ]] || echo "kept saved settings: $saved"
   fi
+  [[ -z "$home_note" ]] || echo "$home_note"
 }
 
 # ── Sandbox policy ───────────────────────────────────────────────────────────
@@ -780,7 +924,11 @@ cmd_config() {
   fi
 
   if [[ "$OPT_CONFIG_VERB" == set ]]; then
-    [[ -x "$dir/app/AppRun" ]] || die "$id is not installed (aim.sh add)"
+    case "$(app_mode "$dir/app")" in
+      sandboxed) ;;
+      unsandboxed) die "$id is unsandboxed, settings do not apply to it" ;;
+      *) die "$id is not installed (aim.sh add)" ;;
+    esac
     local tmp
     mkdir -p -- "$p"
     tmp=$(mktemp "$p/.new.XXXXXX")
@@ -905,9 +1053,24 @@ write_desktop_entry() {
   [[ "$root" == "$(realpath -m -- "$HOME/.var/img")" ]] \
     || exec="env \"AIM_ROOT=$root\" $exec"
 
+  # An original image is unpacked for its metadata. The trap is safe to set:
+  # callers have none, or call this in a subshell.
+  local img="$dir/app" suffix="AppImage" meta qmeta
+  if is_image "$img"; then
+    suffix="AppImage, unsandboxed"
+    meta=$(mktemp -d) || die "could not create a temporary directory"
+    printf -v qmeta '%q' "$meta"
+    # shellcheck disable=SC2064
+    trap "rm -rf -- $qmeta" EXIT
+    unpack_metadata "$img" "$meta/app" \
+      || { warn "cannot read the image's metadata, using a generic name and icon"
+           rm -rf -- "$meta/app"; }
+    img="$meta/app"
+  fi
+
   local f real name="" class=""
-  for f in "$dir"/app/*.desktop; do
-    real=$(image_file "$dir/app" "$f") || continue
+  for f in "$img"/*.desktop; do
+    real=$(image_file "$img" "$f") || continue
     name=$(desktop_value "$real" Name)
     class=$(desktop_value "$real" StartupWMClass)
     is_window_class "$class" || class=$(basename -- "$f" .desktop)
@@ -917,8 +1080,8 @@ write_desktop_entry() {
   is_window_class "$class" || class=$id
 
   local tmp icon=application-x-executable
-  for f in "$dir"/app/.DirIcon "$dir"/app/*.png; do
-    real=$(image_file "$dir/app" "$f") || continue
+  for f in "$img"/.DirIcon "$img"/*.png; do
+    real=$(image_file "$img" "$f") || continue
     is_small_png "$real" || continue
     tmp=$(mktemp "$dir/.icon.XXXXXX") || die "could not store the icon"
     { cat -- "$real" > "$tmp" && mv -fT -- "$tmp" "$dir/icon.png"; } \
@@ -934,7 +1097,7 @@ write_desktop_entry() {
     cat > "$tmp" <<EOF && chmod 644 -- "$tmp" && mv -fT -- "$tmp" "$entry"
 [Desktop Entry]
 Type=Application
-Name=$name (AppImage)
+Name=$name ($suffix)
 Exec=$exec
 Icon=$icon
 Terminal=false
@@ -966,7 +1129,7 @@ cmd_desktop() {
   local id=$OPT_ID entry
   entry=$(desktop_file "$id")
   if [[ "$OPT_DESKTOP_VERB" == add ]]; then
-    [[ -x "$AIM_ROOT/$id/app/AppRun" ]] || die "$id is not installed (aim.sh add)"
+    [[ "$(app_mode "$AIM_ROOT/$id/app")" == *sandboxed ]] || die "$id is not installed (aim.sh add)"
     write_desktop_entry "$id"
     echo "wrote $entry"
   elif owns_desktop_entry "$id"; then
@@ -983,7 +1146,11 @@ cmd_desktop() {
 cmd_run() {
   local id=$OPT_ID
   local dir="$AIM_ROOT/$id"
-  [[ -x "$dir/app/AppRun" ]] || die "$id is not installed (aim.sh add)"
+  case "$(app_mode "$dir/app")" in
+    sandboxed) ;;
+    unsandboxed) run_unsandboxed "$id" "$dir"; return 0 ;;
+    *) die "$id is not installed (aim.sh add)" ;;
+  esac
 
   local key
   resolve_policy "$dir"
@@ -1024,6 +1191,23 @@ cmd_run() {
   # No exec: the trap must run after the app exits.
   # Close the lock: it is a handle on $dir, which the app must not inherit.
   bwrap "${SANDBOX_ARGS[@]}" 9<&-
+}
+
+# Run an original image directly, with the caller's environment and directory.
+# Only apps added with --unsandboxed may get here.
+run_unsandboxed() {
+  local id=$1 dir=$2
+  ((${#OPT_POLICY[@]} == 0 && !OPT_CLEAR_CACHE)) \
+    || die "$id is unsandboxed, sandbox options and --clear-cache do not apply to it"
+  local -a cmd=("$dir/app" "${APP_ARGS[@]}")
+  if ((OPT_DRY_RUN)); then
+    printf '%q' "${cmd[0]}"
+    ((${#cmd[@]} == 1)) || printf ' %q' "${cmd[@]:1}"
+    printf '\n'
+    return 0
+  fi
+  # Unlike bwrap, exec is fine here: there is no lock and nothing to clean up.
+  exec "${cmd[@]}"
 }
 
 # ── Command: aliases ─────────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 # App Image Manager
 
-`aim.sh` is the whole project: a single bash script that extracts AppImages and runs them under bubblewrap. Usage and sandbox policy are in `README.md`; keep it and `usage()` in sync with the code.
+`aim.sh` is the whole project: a single bash script that extracts AppImages and runs them under bubblewrap, or, for apps added with `--unsandboxed`, stores and runs the original file. Usage and sandbox policy are in `README.md`; keep it and `usage()` in sync with the code.
 
 ## Checks
 
@@ -30,7 +30,9 @@ Do not weaken these without asking:
 - `/app` stays read-only, and the environment stays `--clearenv` plus an explicit list.
 - Call `check_id` before building any path from an app id; those paths reach `rm -rf`.
 - Ids derived from an AppImage are attacker-controlled. Only an explicit id, or an `update` the user confirmed (prompt or `--yes`), may attach an image to existing data.
-- Do not add steps that execute an AppImage on the host. The `--appimage-extract` fallback in `cmd_add` is the only exception, and it must warn.
+- Do not add steps that execute an AppImage on the host. There are two exceptions: the `--appimage-extract` fallback in `extract_image`, which must warn, and `run_unsandboxed`.
+- The type of `<id>/app` is the mode: directory = sandboxed, regular file = unsandboxed. Only `add --unsandboxed` may create the file, and no command may switch the mode of an installed app. Check it with `app_mode` or `is_image`, which reject symlinks.
+- Unsandboxed apps need an explicit id for `add` and `update`. Read their metadata only through `unpack_metadata`, never through `extract_image` and its fallback.
 - Menu entries are generated, never copied from the image, and carry no sandbox flags. Image metadata goes through `image_file` and the checks next to it. Replace or delete an entry only if `owns_desktop_entry`.
 - Never touch `~/.var/app` (Flatpak).
 
