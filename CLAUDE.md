@@ -32,7 +32,7 @@ Do not weaken these without asking:
 - Ids derived from an AppImage are attacker-controlled. Only an explicit id, or an `update` the user confirmed (prompt or `--yes`), may attach an image to existing data.
 - Do not add steps that execute an AppImage on the host. There are two exceptions: the `--appimage-extract` fallback in `extract_image`, which must warn, and `run_unsandboxed`.
 - The type of `<id>/app` is the mode: directory = sandboxed, regular file = unsandboxed. Only `add --unsandboxed` may create the file, and no command may switch the mode of an installed app. Check it with `app_mode` or `is_image`, which reject symlinks.
-- Unsandboxed apps need an explicit id for `update`. `add` may derive one in either mode, only through `pick_new_id`, which refuses an id whose directory exists. Read their metadata only through `unpack_metadata`, never through `extract_image` and its fallback.
+- `update --yes` needs an explicit id for an unsandboxed app; a derived one always needs the prompt. `cmd_update` must look for an unsandboxed target before calling `extract_image`, which may execute the file. `add` may derive an id in either mode, only through `pick_new_id`, which refuses an id whose directory exists. Read the metadata of unsandboxed apps only through `unpack_metadata`, never through `extract_image` and its fallback.
 - Menu entries are generated, never copied from the image, and carry no sandbox flags. Image metadata goes through `image_file` and the checks next to it. Replace or delete an entry only if `owns_desktop_entry`.
 - Never touch `~/.var/app` (Flatpak).
 

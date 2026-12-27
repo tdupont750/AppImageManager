@@ -103,8 +103,8 @@ shell alias (~/.bashrc and ~/.zshrc, asks for each; -y or --yes to skip):
   -h, --help                         Print this help
 
 app-id is reverse-DNS style, e.g. com.example.App. If add or update is given
-none, it is taken from the AppImage's metadata or file name. To update an
-unsandboxed app, the app-id is required.
+none, it is taken from the AppImage's metadata or file name. update --yes
+needs it for an unsandboxed app.
 EOF
 }
 
@@ -350,10 +350,11 @@ unpack_metadata() {
   return "$rc"
 }
 
-# Extract AppImage $1 to $2/squashfs-root and check it.
+# Extract AppImage $1 to $2/squashfs-root and check it. Keeps a squashfs-root
+# that unpack_metadata has already put there.
 extract_image() {
   local file=$1 tmp=$2 rc=0
-  unsquash_image "$file" "$tmp/squashfs-root" || rc=$?
+  [[ -d "$tmp/squashfs-root" ]] || unsquash_image "$file" "$tmp/squashfs-root" || rc=$?
   ((rc != 1)) || die "unsquashfs failed"
   if ((rc == 2)); then
     warn "unsquashfs or ELF64 not available: running the AppImage UNSANDBOXED to extract it"
@@ -487,16 +488,32 @@ add_unsandboxed() {
 cmd_update() {
   local file=$OPT_FILE id=$OPT_ID src="given" dir saved
   [[ -f "$file" ]] || die "no such file: $file"
-  if [[ -n "$id" ]] && is_image "$AIM_ROOT/$id/app"; then
-    update_unsandboxed "$file" "$id" "$AIM_ROOT/$id"
-    return 0
-  fi
 
   local tmp qtmp
   tmp=$(mktemp -d)
   printf -v qtmp '%q' "$tmp"
   # shellcheck disable=SC2064
   trap "rm -rf -- $qtmp" EXIT
+
+  # Find out whether this is for an unsandboxed app before extract_image, which
+  # may have to execute the file.
+  local target=$id target_src=$src rc=0
+  if [[ -z "$id" ]]; then
+    unpack_metadata "$file" "$tmp/squashfs-root" || rc=$?
+    ((rc == 0)) || rm -rf -- "$tmp/squashfs-root"
+    # If unpacking failed (1), extract_image reports it. If it is not possible
+    # here (2), this uses the file name.
+    ((rc == 1)) || target=$(derive_id "$tmp/squashfs-root" "$file") || target=""
+    target_src="from ${target##* }" target=${target% *}
+    [[ -z "$target" ]] || check_id "$target"
+  fi
+  if [[ -n "$target" ]] && is_image "$AIM_ROOT/$target/app"; then
+    # The image picked this id. Only the prompt keeps it from gaining full access.
+    [[ -n "$id" ]] || ((!OPT_YES)) \
+      || die "$target ($target_src) is unsandboxed; to update it with --yes, pass the app-id explicitly"
+    update_unsandboxed "$file" "$target" "$target_src" "$tmp"
+    return 0
+  fi
   extract_image "$file" "$tmp"
 
   local new_ident old_ident
@@ -511,7 +528,7 @@ cmd_update() {
     [[ ! -e "$dir/app.old" ]] || die "$id has an interrupted update; run: aim.sh rollback $id"
     die "$id ($src) is not installed; use aim.sh add, or pass the app-id (see aim.sh list)"
   fi
-  # The image picked this id, so it must not gain full access that way.
+  # Only possible if the image had to be executed to learn this id.
   ! is_image "$dir/app" \
     || die "$id ($src) is unsandboxed; to update it, pass the app-id explicitly"
 
@@ -542,31 +559,31 @@ cmd_update() {
   refresh_desktop_entry "$id"
 }
 
-# Print the id in the metadata of original image $1, using directory $2.
+# Print the id in the metadata of original image $1, unpacked to directory $2
+# unless that exists.
 image_ident() {
   local ident
-  unpack_metadata "$1" "$2" || return 1
+  [[ -d "$2" ]] || unpack_metadata "$1" "$2" || return 1
   ident=$(derive_id "$2" "") || return 1
   echo "${ident% *}"
 }
 
+# Replace unsandboxed app $2 with AppImage $1. $3 says where the id is from; $4 is
+# a temporary directory, with the image in squashfs-root if already unpacked.
 update_unsandboxed() {
-  local file=$1 id=$2 dir=$3 tmp qtmp old_ident new_ident
+  local file=$1 id=$2 src=$3 tmp=$4 old_ident new_ident
+  local dir="$AIM_ROOT/$id"
   is_elf "$file" || die "not an AppImage (no ELF header): $file"
   if cmp -s -- "$dir/app" "$file"; then
     echo "$id is already this version, nothing changed"
     return 0
   fi
 
-  tmp=$(mktemp -d)
-  printf -v qtmp '%q' "$tmp"
-  # shellcheck disable=SC2064
-  trap "rm -rf -- $qtmp" EXIT
   old_ident=$(image_ident "$dir/app" "$tmp/old") || old_ident=""
-  new_ident=$(image_ident "$file" "$tmp/new") || new_ident=""
+  new_ident=$(image_ident "$file" "$tmp/squashfs-root") || new_ident=""
   check_same_app "$old_ident" "$new_ident"
 
-  echo "Update $id (given) from $file."
+  echo "Update $id ($src) from $file."
   prompt_yes "$id is UNSANDBOXED: the new version gets full access to your account. Continue?" \
     || die "aborted, nothing changed"
   stage_image "$file" "$dir"
