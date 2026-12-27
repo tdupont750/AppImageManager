@@ -21,7 +21,9 @@ OPT_ID=""            # explicit app-id, already checked; empty = derive it (add,
 OPT_FILE=""          # add, update
 OPT_YES=0            # update
 OPT_PURGE=0          # remove
-OPT_NET=0            # run, as are all of the following
+OPT_STATUS_KEY=""    # status; empty = the full table
+# run. These defaults are the default sandbox policy, which status reports.
+OPT_NET=0
 OPT_WAYLAND=1
 OPT_AUDIO=1
 OPT_GPU=1
@@ -49,6 +51,9 @@ apps:
   remove <app-id>                    Delete an app's binaries, keep its data
     --purge-data                     Delete its data too (always asks)
   list                               List installed apps
+  status [<app-id> [<key>]]          Show the setup, or one app and its run defaults
+                                     With a key, print only its value: dir,
+                                     installed, rollback, net, wayland, audio, gpu
 
 sandbox:
   run <app-id> [-- <app args>...]    Run an app in the sandbox
@@ -79,7 +84,7 @@ parse_args() {
   COMMAND=${1:-help}
   shift || true
   case "$COMMAND" in
-    add|update|rollback|run|list|remove) ;;
+    add|update|rollback|run|list|status|remove) ;;
     -h|--help|help) COMMAND=help; return 0 ;;
     *) echo "aim: unknown command: $COMMAND" >&2; usage >&2; exit 2 ;;
   esac
@@ -126,6 +131,19 @@ parse_args() {
       fi
       check_id "${pos[0]}"
       OPT_ID=${pos[0]}
+      ;;
+    status)
+      ((n <= 2)) || usage_error "unexpected argument for status: ${pos[2]}"
+      if ((n >= 1)); then
+        check_id "${pos[0]}"
+        OPT_ID=${pos[0]}
+      fi
+      if ((n == 2)); then
+        case "${pos[1]}" in
+          dir|installed|rollback|net|wayland|audio|gpu) OPT_STATUS_KEY=${pos[1]} ;;
+          *) usage_error "unknown status key: ${pos[1]}; use dir, installed, rollback, net, wayland, audio or gpu" ;;
+        esac
+      fi
       ;;
     list)
       ((n == 0)) || usage_error "unexpected argument for list: ${pos[0]}"
@@ -374,6 +392,97 @@ cmd_list() {
   return 0
 }
 
+# ── Command: status ──────────────────────────────────────────────────────────
+
+# Read-only, and must work without bwrap or AIM_ROOT. Prints no image metadata:
+# that is untrusted text.
+
+app_state() {
+  if [[ -x "$1/app/AppRun" ]]; then echo "installed"
+  elif [[ -e "$1/app" ]]; then echo "broken"
+  elif [[ -e "$1/app.old" ]]; then echo "interrupted update"
+  else echo "data only"
+  fi
+}
+
+# Print the raw value of status key $2 for the app in directory $1.
+status_value() {
+  local dir=$1 on=0
+  case "$2" in
+    dir) echo "$dir"; return 0 ;;
+    installed) [[ ! -x "$dir/app/AppRun" ]] || on=1 ;;
+    rollback) [[ ! -d "$dir/app.old" ]] || on=1 ;;
+    net) on=$OPT_NET ;;
+    wayland) on=$OPT_WAYLAND ;;
+    audio) on=$OPT_AUDIO ;;
+    gpu) on=$OPT_GPU ;;
+  esac
+  if ((on)); then echo yes; else echo no; fi
+}
+
+status_line() { printf '  %-11s %s\n' "$1:" "$2"; }
+
+status_app() {
+  local dir=$1 key note state
+  echo "$OPT_ID:"
+  status_line dir "$dir"
+  state=$(app_state "$dir")
+  note=""
+  case "$state" in
+    "interrupted update") note=" ($state, run: aim.sh rollback $OPT_ID)" ;;
+    installed) ;;
+    *) note=" ($state)" ;;
+  esac
+  status_line installed "$(status_value "$dir" installed)$note"
+  status_line rollback "$(status_value "$dir" rollback)"
+  echo
+  echo "run defaults:"
+  status_line net "$(status_value "$dir" net)"
+  for key in wayland audio gpu; do
+    note=""
+    "has_$key" || note=" (not found on this host)"
+    status_line "$key" "$(status_value "$dir" "$key")$note"
+  done
+}
+
+status_all() {
+  local d found=0
+  echo "environment:"
+  status_line root "$AIM_ROOT"
+  if command -v bwrap >/dev/null 2>&1; then
+    status_line bwrap yes
+  else
+    status_line bwrap "no (required by run)"
+  fi
+  if command -v unsquashfs >/dev/null 2>&1; then
+    status_line unsquashfs yes
+  else
+    status_line unsquashfs "no (add and update would run AppImages UNSANDBOXED to extract them)"
+  fi
+  echo
+  echo "apps:"
+  for d in "$AIM_ROOT"/*/; do
+    [[ -d "$d" ]] || continue
+    found=1
+    printf '  %s (%s)\n' "$(basename -- "$d")" "$(app_state "${d%/}")"
+  done
+  ((found)) || echo "  (none)"
+}
+
+cmd_status() {
+  if [[ -z "$OPT_ID" ]]; then
+    status_all
+    return 0
+  fi
+  local dir="$AIM_ROOT/$OPT_ID"
+  [[ -d "$dir" ]] || die "unknown app: $OPT_ID"
+  if [[ -n "$OPT_STATUS_KEY" ]]; then
+    status_value "$dir" "$OPT_STATUS_KEY"
+  else
+    status_app "$dir"
+  fi
+}
+
 # ── Command: remove ──────────────────────────────────────────────────────────
 
 cmd_remove() {
@@ -395,14 +504,22 @@ cmd_remove() {
 
 # ── Sandbox policy ───────────────────────────────────────────────────────────
 
+# Host resources the policy can expose. Shared by run and status, so that both
+# always agree on what is available.
+host_runtime_dir() { echo "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; }
+has_wayland()  { [[ -S "$(host_runtime_dir)/${WAYLAND_DISPLAY:-wayland-0}" ]]; }
+has_pipewire() { [[ -S "$(host_runtime_dir)/pipewire-0" ]]; }
+has_pulse()    { [[ -S "$(host_runtime_dir)/pulse/native" ]]; }
+has_audio()    { has_pipewire || has_pulse; }
+has_gpu()      { [[ -d /dev/dri ]]; }
+
 # Set SANDBOX_ARGS for the app in $1, from the OPT_* policy options.
 # Must not write to disk: --dry-run depends on it.
 build_sandbox_args() {
-  local dir=$1 uid host_rt
-  uid=$(id -u)
-  host_rt="${XDG_RUNTIME_DIR:-/run/user/$uid}"
+  local dir=$1 host_rt rt
+  host_rt=$(host_runtime_dir)
 
-  local rt="/run/user/$uid"
+  rt="/run/user/$(id -u)"
   local -a args=(
     --unshare-all --die-with-parent --new-session
     --clearenv
@@ -457,7 +574,7 @@ build_sandbox_args() {
 
   if ((OPT_WAYLAND)); then
     local wd="${WAYLAND_DISPLAY:-wayland-0}"
-    if [[ -S "$host_rt/$wd" ]]; then
+    if has_wayland; then
       args+=(--ro-bind "$host_rt/$wd" "$rt/$wd" --setenv WAYLAND_DISPLAY "$wd")
     else
       warn "wayland socket $host_rt/$wd not found"
@@ -466,10 +583,10 @@ build_sandbox_args() {
 
   if ((OPT_AUDIO)); then
     local found=0
-    if [[ -S "$host_rt/pipewire-0" ]]; then
+    if has_pipewire; then
       args+=(--ro-bind "$host_rt/pipewire-0" "$rt/pipewire-0"); found=1
     fi
-    if [[ -S "$host_rt/pulse/native" ]]; then
+    if has_pulse; then
       args+=(--dir "$rt/pulse" --ro-bind "$host_rt/pulse/native" "$rt/pulse/native"
              --setenv PULSE_SERVER "unix:$rt/pulse/native"); found=1
     fi
@@ -477,7 +594,7 @@ build_sandbox_args() {
   fi
 
   if ((OPT_GPU)); then
-    if [[ -d /dev/dri ]]; then
+    if has_gpu; then
       args+=(--dev-bind /dev/dri /dev/dri)
       [[ -d /sys/dev/char ]] && args+=(--ro-bind /sys/dev/char /sys/dev/char)
       [[ -d /sys/devices ]] && args+=(--ro-bind /sys/devices /sys/devices)
@@ -531,6 +648,7 @@ main() {
     rollback) cmd_rollback ;;
     run) cmd_run ;;
     list) cmd_list ;;
+    status) cmd_status ;;
     remove) cmd_remove ;;
     help) usage ;;
     *) die "unhandled command: $COMMAND (internal bug)" ;;

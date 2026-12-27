@@ -20,6 +20,8 @@
 ./aim.sh update ~/Downloads/Editor-2.0.AppImage       # asks first, -y to skip
 ./aim.sh rollback org.example.Editor                 # back to the previous version
 ./aim.sh list
+./aim.sh status                                       # setup and all apps
+./aim.sh status org.example.Editor                    # one app and its run defaults
 ./aim.sh remove org.example.Editor                  # keeps app data
 ./aim.sh remove org.example.Editor --purge-data     # deletes everything, asks first
 ```
@@ -44,6 +46,8 @@ The AppImage controls this metadata, so it could claim another app's id. For tha
 | `--dry-run` | Print the `bwrap` command instead of running it; changes nothing on disk |
 
 Options go after the command. Unknown options and extra arguments are errors (exit status 2), and nothing is changed. `-h` or `--help` works after any command.
+
+`status <app-id> <key>` prints a single value for use in scripts. Keys: `dir`, `installed`, `rollback`, `net`, `wayland`, `audio`, `gpu`. All but `dir` are `yes` or `no`; the last four are the defaults `run` uses without options.
 
 ## Updating
 
