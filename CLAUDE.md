@@ -1,0 +1,36 @@
+# AppImageMan
+
+`aim.sh` is the whole project: a single bash script that extracts AppImages and runs them under bubblewrap. Usage and sandbox policy are in `README.md`; keep it and `usage()` in sync with the code.
+
+## Checks
+
+There is no test suite. Before committing:
+
+```bash
+bash -n aim.sh
+shellcheck aim.sh
+AIM_ROOT=<temp dir> ./aim.sh run <id> --dry-run   # needs <temp dir>/<id>/app/AppRun, executable
+```
+
+- Always set `AIM_ROOT` to a temp dir when testing, so real app data is not touched.
+- `--dry-run` returns before the cleanup trap and the `bwrap` call. To cover those, put a stub `bwrap` first on `PATH` and do a normal `run`.
+- The devcontainer has no `bwrap`, `unsquashfs` or `shellcheck`. Say so when something was not tested for real.
+
+## Security invariants
+
+Do not weaken these without asking:
+
+- Deny by default. New host access needs a flag, and a row in the README policy table.
+- Never bind the host home, the whole host `XDG_RUNTIME_DIR`, or a D-Bus socket. Bind individual sockets only.
+- `--share-net` only with `--net`.
+- `/app` stays read-only, and the environment stays `--clearenv` plus an explicit list.
+- Call `check_id` before building any path from an app id; those paths reach `rm -rf`.
+- Do not add steps that execute an AppImage on the host. The `--appimage-extract` fallback in `cmd_add` is the only exception, and it must warn.
+- Never touch `~/.var/app` (Flatpak).
+
+## Gotchas
+
+- EXIT traps fire after functions return, so they must not reference `local` variables (`set -u` aborts the trap). Expand and quote values when setting the trap.
+- `bwrap` applies mounts in argument order: mount a parent before its children.
+- Do not `exec bwrap`: the cleanup trap would never run.
+- `TEMP/` is gitignored local notes. Tracked files must not refer to it as if it were in the repo.
