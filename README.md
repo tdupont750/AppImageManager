@@ -9,7 +9,7 @@
 - Linux, bash, coreutils, diffutils
 - `bwrap` (package `bubblewrap`), not needed for unsandboxed apps
 - `flock` (package `util-linux`)
-- `unsquashfs` (package `squashfs-tools`), for `add`, `update`, [selecting an app by file](#selecting-an-app-by-file) and menu entries of unsandboxed apps
+- `unsquashfs` (package `squashfs-tools`), for `add`, `update`, [selecting an app by file](#selecting-an-app) and menu entries of unsandboxed apps
 
 ## Usage
 
@@ -58,47 +58,40 @@ App ids are reverse-DNS style; letters, digits, `.`, `_` and `-` are allowed. If
 
 The AppImage controls this metadata, so it could claim another app's id. For that reason `add` refuses a derived id that already has data; pass the id explicitly to reuse the data. `update` asks for confirmation instead.
 
-### Selecting an app by file
+### Selecting an app
 
-Commands that take an app-id also accept an AppImage file, and use the id they find in it:
+`<app-id>` in a command's help selects an installed app. Instead of the full id you can give a part of it or an AppImage file, or give nothing:
 
 ```bash
-./aim.sh run ~/Downloads/Editor.AppImage
-./aim.sh status ~/Downloads/Editor.AppImage
-cd ~/Downloads && aim add && aim run       # the only AppImage in this directory
+./aim.sh run org.example.Editor
+./aim.sh run editor                              # a part of the id
+./aim.sh run ~/Downloads/Editor.AppImage         # a file
+cd ~/Downloads && aim add && aim run             # nothing: the only AppImage here
 ```
 
-- An argument is a file if it contains a `/` or ends in `.AppImage` (in any case). App ids therefore must not end in `.AppImage`.
-- **The file only selects the installed app.** `run` starts the installed version, even if the file is a newer one, and never adds anything. For a sandboxed app, `run` warns on stderr if the file's version (from its desktop file or metainfo) differs from the installed one.
-- The file could claim another app's id. `rollback`, `remove` and `config` therefore ask first (`remove --purge-data` has you type the id, as always). Scripts should pass the id.
-- If you added the app under an id of your own, its file does not lead to it; pass that id. An id taken from the file name changes if you rename the file.
+**A part of an id** is matched ignoring case, among installed apps only. The first of these that matches anything decides:
 
-### Partial app-ids
-
-An app-id may be shortened to a part of it, ignoring case. The first of these that matches anything decides:
-
-1. The whole id (an exact match is used as given, with no message)
+1. The whole id (used as given, with no message)
 2. The whole id, in another case
 3. The start of an id
 4. Any part of an id
 
-```bash
-./aim.sh run editor        # org.example.Editor, if nothing else matches
-./aim.sh remove exam       # asks first
-```
+- More than one match in the deciding step is an error (exit status 2) that lists them. No match leaves the usual "not installed" error.
+- A match is printed on stderr. Scripts should pass the full id: what a part matches changes as apps come and go.
+- `add` takes its id as given, since the app is not installed yet.
 
-- More than one match in the deciding step is an error (exit status 2) that lists them. Nothing matching leaves the usual "not installed" error.
-- A match is printed on stderr. `rollback`, `remove` and `config` always ask first, and `--yes` does not exist for them. `remove --purge-data` needs the exact id.
-- `update --yes` needs the exact id, as it does for an unsandboxed app. Without `--yes`, `update` asks as usual.
+**A file** only selects the installed app, by the id found in it. An argument is a file if it contains a `/` or ends in `.AppImage` (in any case), so app-ids must not end in `.AppImage`.
+
+- `run` starts the installed version, even if the file is a newer one, and never adds anything. For a sandboxed app, it warns on stderr if the file's version (from its desktop file or metainfo) differs from the installed one.
+- If you added the app under an id of your own, its file does not lead to it; pass that id. An id taken from the file name changes if you rename the file.
+
+**Nothing**: commands use the AppImage in the working directory, provided there is exactly one, and print which one that is. `status` shows everything instead if there is no AppImage or more than one; `status --all` always does. `status net` and `config reset net` mean the key `net`, so app-ids must not be the name of a `status` key.
+
+**When it asks.** A file or a part of an id could name the wrong app, and the working directory's file could claim another app's id. `rollback`, `remove` and `config` therefore ask first, unless the id was given in full. `add --unsandboxed` asks first if you did not name the file. `run`, `status` and `desktop` never ask. `--yes` does not exist for `rollback`, `remove` and `config`, and does not skip this.
+
+- `remove --purge-data` has you type the id, which must be exact.
+- `update --yes` needs the file, and an exact id (for an unsandboxed app, as before).
 - `status <app-id> <key>` needs the exact id, so that a script's `installed` check does not say yes to a part.
-- Only installed apps are matched. `add` takes the id as given.
-- Scripts should pass the full id: what a part matches changes as apps come and go.
-
-If you give neither an app-id nor a file, commands use the AppImage in the working directory, provided there is exactly one, and print which one that is:
-
-- `rollback`, `remove`, `config` and `add --unsandboxed` ask first. `update --yes` never asks, so it needs the file.
-- `status` shows everything if there is no AppImage or more than one. `status --all` always does.
-- `status net` and `config reset net` mean the key `net`. App ids therefore must not be the name of a `status` key.
 
 ### Run options
 
