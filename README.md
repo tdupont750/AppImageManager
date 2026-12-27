@@ -26,8 +26,8 @@
 ./aim.sh status org.example.Editor                    # one app and its sandbox settings
 ./aim.sh config set org.example.Editor net yes        # save a setting for later runs
 ./aim.sh config reset org.example.Editor net          # forget it
-./aim.sh remove org.example.Editor                  # keeps app data
-./aim.sh remove org.example.Editor --purge-data     # deletes everything, asks first
+./aim.sh remove app-only org.example.Editor              # keeps app data
+./aim.sh remove purge org.example.Editor                 # deletes everything, asks first
 ```
 
 To start an app from the application menu (KDE and other desktops):
@@ -89,7 +89,7 @@ cd ~/Downloads && aim add && aim run             # nothing: the only AppImage he
 
 **When it asks.** A file or a part of an id could name the wrong app, and the working directory's file could claim another app's id. `rollback`, `remove` and `config` therefore ask first, unless the id was given in full. `add unsandboxed` asks first if you did not name the file. `run`, `status` and `desktop` never ask. `--yes` does not exist for `rollback`, `remove` and `config`, and does not skip this.
 
-- `remove --purge-data` has you type the id, which must be exact.
+- `remove data-only` and `remove purge` have you type the id, which must be exact. `data-only` is refused while the app runs.
 - `update --yes` needs the file, and an exact id (for an unsandboxed app, as before).
 - `status <app-id> <key>` needs the exact id, so that a script's `installed` check does not say yes to a part.
 
@@ -116,7 +116,7 @@ Options go after the command. Unknown options and extra arguments are errors (ex
 
 - **`net yes` gives the app network access on every run.** `run` prints a line when that happens.
 - `update` and `rollback` keep saved settings, so a new version gets them too. `update` lists them before asking.
-- `remove` forgets a saved `net`, so nothing added under that id later inherits network access. It keeps the others.
+- `remove app-only` forgets a saved `net`, so nothing added under that id later inherits network access. It keeps the others.
 - If a saved setting is damaged, `run` refuses to start until you `config reset` it.
 
 ## Unsandboxed apps
@@ -126,7 +126,7 @@ Options go after the command. Unknown options and extra arguments are errors (ex
 - `add` and `update` pick an app-id as usual if you give none. A file can claim the id of any unsandboxed app to get its full access, so check the app and file that `update` shows before you agree. `update --yes` does not ask, and therefore requires the id.
 - `update`, `rollback`, `desktop` and `remove` work as usual. `update` never changes the mode; to switch, `remove` the app and `add` it again. `status` shows the mode.
 - Sandbox options, `--clear-cache` and `config set` are errors. Several instances can run at once.
-- The app keeps its data in your real home directory. `remove` does not delete that, not even with `--purge-data`.
+- The app keeps its data in your real home directory. `remove` does not delete that, not even `remove purge`.
 - Most AppImages need FUSE to start, older ones the library `libfuse.so.2`. If it is missing, try `APPIMAGE_EXTRACT_AND_RUN=1 ./aim.sh run <app-id>`, which starts more slowly.
 - If an app updates itself, aim does not ask, and `rollback` returns to the version before the last `aim.sh update`.
 - `add`, `update` and `desktop add` never execute the image. If they cannot read its metadata, the app-id comes from the file name, and the menu entry gets a generic name and icon.
@@ -148,7 +148,7 @@ Everything for an app lives in `~/.var/img/<app-id>/`. Set `AIM_ROOT` to use a d
 |---|---|---|
 | `app` | `/app` (read-only). For an unsandboxed app, this is the AppImage file itself | Until `remove` |
 | `app.old` | Not mounted (previous version, for `rollback`) | Until the next `update` or `remove` |
-| `policy` | Not mounted (saved settings, out of the app's reach) | Until `config reset`; `remove` deletes only `net` |
+| `policy` | Not mounted (saved settings, out of the app's reach) | Until `config reset`; `remove app-only` deletes only `net` |
 | `icon.png` | Not mounted (icon of the menu entry) | Until `desktop remove` or `remove` |
 | `config` | `~/.config` | Persistent |
 | `data` | `~/.local/share` | Persistent |

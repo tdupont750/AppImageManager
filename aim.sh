@@ -28,7 +28,7 @@ FILE_VERSION=""      # version read from the file given to run, if any
 OPT_FILE_DEFAULT=0   # OPT_FILE was not given but found in the working directory
 OPT_MODE=""           # add: bwrap or unsandboxed
 OPT_YES=0            # update, --add-alias, --remove-alias
-OPT_PURGE=0          # remove
+OPT_REMOVE=""        # remove: app-only, data-only or purge
 OPT_STATUS_KEY=""    # status; empty = all of them
 OPT_ALL=0            # status; the full table, even if there is a default app
 OPT_CONFIG_VERB=""   # config: set or reset
@@ -78,7 +78,7 @@ usage: aim.sh <command> [options]
   add <mode> [<file> [<app-id>]]        Install an AppImage
   update [<file> [<app-id>]]            Install a new version, keep data
   rollback [<app-id>]                   Swap back to the previous version
-  remove [<app-id>]                     Uninstall, keep data
+  remove <mode> [<app-id>]              Delete the app, its data, or both
 
   list                                  List installed apps
   status [<app-id>] [<key>]             Show the setup, or one app
@@ -190,19 +190,22 @@ EOF
       'It asks first unless the id was given in full.'
       ;;
     remove) cat <<'EOF'
-usage: aim.sh remove [<app-id>] [--purge-data]
+usage: aim.sh remove <mode> [<app-id>]
 
-Delete an app's binaries and menu entry. Its data and saved settings are kept,
-except for a saved "net", so that nothing added later inherits network access.
+Delete an app, its data, or both. The mode is required.
 
-  --purge-data  Delete its data and all settings too. You type the app-id to
-                confirm.
+  app-only   Delete the binaries, the previous version and the menu entry. Data
+             and saved settings are kept, except for a saved "net", so that
+             nothing added later inherits network access.
+  data-only  Delete its data and all saved settings, keep the app. Refused
+             while the app runs. You type the app-id to confirm.
+  purge      Both of the above. You type the app-id to confirm.
 
 - Files an unsandboxed app created elsewhere are never deleted.
 EOF
     app_selection_help 'Without one, the only AppImage in the working directory is used.' \
-      'It asks first unless the id was given in full. --purge-data needs the full' \
-      'id.'
+      'app-only asks first unless the id was given in full. data-only and purge' \
+      'need the full id.'
       ;;
     list) cat <<'EOF'
 usage: aim.sh list
@@ -385,7 +388,6 @@ parse_args() {
       "update -y"|"update --yes") OPT_YES=1 ;;
       "--add-alias -y"|"--add-alias --yes") OPT_YES=1 ;;
       "--remove-alias -y"|"--remove-alias --yes") OPT_YES=1 ;;
-      "remove --purge-data") OPT_PURGE=1 ;;
       "status --all") OPT_ALL=1 ;;
       "run --net"|"run --wayland"|"run --audio"|"run --gpu")
         OPT_POLICY[${1#--}]=yes ;;
@@ -406,6 +408,15 @@ parse_args() {
       bwrap|unsandboxed) OPT_MODE=${pos[0]} ;;
       *) ! is_file_arg "${pos[0]}" || usage_error "add needs a mode before the file, e.g.: add bwrap ${pos[0]@Q}"
          usage_error "unknown mode: ${pos[0]}; use bwrap or unsandboxed" ;;
+    esac
+    pos=("${pos[@]:1}")
+  fi
+
+  if [[ "$COMMAND" == remove ]]; then
+    ((${#pos[@]})) || usage_error "remove needs a mode: app-only, data-only or purge"
+    case "${pos[0]}" in
+      app-only|data-only|purge) OPT_REMOVE=${pos[0]} ;;
+      *) usage_error "unknown mode: ${pos[0]}; use app-only, data-only or purge" ;;
     esac
     pos=("${pos[@]:1}")
   fi
@@ -735,11 +746,11 @@ prompt_always() {
 
 # Print what the user must confirm before $COMMAND uses app-id $1 that was not
 # given in full. Prints nothing if the command does not delete, downgrade or
-# grant anything (remove --purge-data asks for the id itself).
+# grant anything (remove data-only and purge ask for the id itself).
 confirm_text() {
   case "$COMMAND" in
     rollback) echo "Roll back $1 to its previous version?" ;;
-    remove) ((OPT_PURGE)) || echo "Remove $1?" ;;
+    remove) [[ "$OPT_REMOVE" != app-only ]] || echo "Remove $1?" ;;
     config)
       if [[ "$OPT_CONFIG_VERB" == set ]]; then
         echo "Save $OPT_CONFIG_KEY=$OPT_CONFIG_VALUE for $1?"
@@ -793,8 +804,8 @@ match_app_id() {
   # The id could be any app's, and a script cannot see which one it got.
   if [[ "$COMMAND" == update ]]; then
     ((!OPT_YES)) || usage_error "update --yes needs the exact app-id, not '$q' ($OPT_ID matched)"
-  elif [[ "$COMMAND" == remove ]] && ((OPT_PURGE)); then
-    usage_error "remove --purge-data needs the exact app-id, not '$q' ($OPT_ID matched)"
+  elif [[ "$COMMAND" == remove && "$OPT_REMOVE" != app-only ]]; then
+    usage_error "remove $OPT_REMOVE needs the exact app-id, not '$q' ($OPT_ID matched)"
   else
     action=$(confirm_text "$OPT_ID")
     [[ -z "$action" ]] || prompt_always "$action" || die "aborted, nothing changed"
@@ -1199,30 +1210,43 @@ cmd_remove() {
   if is_image "$dir/app" || is_image "$dir/app.old"; then
     home_note="note: $id ran unsandboxed; files it created elsewhere, e.g. in your home, are not deleted"
   fi
-  if ((OPT_PURGE)); then
+  if [[ "$OPT_REMOVE" != app-only ]]; then
+    # The sandbox would lose its files under it. run holds the same lock.
+    command -v flock >/dev/null 2>&1 || die "flock not found"
+    exec 9<"$dir"
+    flock -n 9 || die "$id is running"
     # Not prompt_yes: this cannot be undone, so a reflexive "y" must not do.
     local ans=""
     read -r -p "Delete ALL data for $id in $dir? Type the app-id to confirm: " ans || true
     [[ "$ans" == "$id" ]] || die "aborted"
-    delete_desktop_entry "$id"
-    rm -rf -- "$dir"
-    echo "purged $id"
-  else
-    # A saved net is the only setting that can grant more than its default, so
-    # it must not wait for whatever is added under this id next. The others are
-    # kept: dropping a saved "audio no" would turn audio back on.
-    local net="" rc=0 saved
-    net=$(read_saved "$dir" net) || rc=$?
-    if ((rc != 1)) && [[ -d "$dir/policy" && ! -L "$dir/policy" ]]; then
-      rm -rf -- "$dir/policy/net"
-      echo "forgot saved setting net=${net:-invalid}"
-    fi
-    delete_desktop_entry "$id"
-    rm -rf -- "$dir/app" "$dir/app.old" "$dir/app.new"
-    echo "removed binaries of $id (data kept in $dir; use --purge-data to delete)"
-    saved=$(saved_settings "$dir")
-    [[ -z "$saved" ]] || echo "kept saved settings: $saved"
   fi
+  case "$OPT_REMOVE" in
+    purge)
+      delete_desktop_entry "$id"
+      rm -rf -- "$dir"
+      echo "purged $id"
+      ;;
+    data-only)
+      rm -rf -- "$dir"/{config,data,cache,state,runtime,tmp,policy}
+      echo "deleted the data and saved settings of $id (the app is kept)"
+      ;;
+    app-only)
+      # A saved net is the only setting that can grant more than its default, so
+      # it must not wait for whatever is added under this id next. The others
+      # are kept: dropping a saved "audio no" would turn audio back on.
+      local net="" rc=0 saved
+      net=$(read_saved "$dir" net) || rc=$?
+      if ((rc != 1)) && [[ -d "$dir/policy" && ! -L "$dir/policy" ]]; then
+        rm -rf -- "$dir/policy/net"
+        echo "forgot saved setting net=${net:-invalid}"
+      fi
+      delete_desktop_entry "$id"
+      rm -rf -- "$dir/app" "$dir/app.old" "$dir/app.new"
+      echo "removed binaries of $id (data kept in $dir; to delete it: aim.sh remove data-only $id)"
+      saved=$(saved_settings "$dir")
+      [[ -z "$saved" ]] || echo "kept saved settings: $saved"
+      ;;
+  esac
   [[ -z "$home_note" ]] || echo "$home_note"
 }
 
