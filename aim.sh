@@ -74,39 +74,55 @@ usage() {
   cat <<'EOF'
 usage: aim.sh <command> [options]
 
-  run [<app-id|file>] [-- <args>...]         Run an app
-  add [<file> [<app-id>]]                    Install an AppImage
-  update [<file> [<app-id>]]                 Install a new version, keep data
-  rollback [<app-id|file>]                   Swap back to the previous version
-  remove [<app-id|file>]                     Uninstall, keep data
+  run [<app-id>] [-- <args>...]             Run an app
+  add [<file> [<app-id>]]                   Install an AppImage
+  update [<file> [<app-id>]]                Install a new version, keep data
+  rollback [<app-id>]                       Swap back to the previous version
+  remove [<app-id>]                         Uninstall, keep data
 
-  list                                       List installed apps
-  status [<app-id|file>] [<key>]             Show the setup, or one app
-  config set [<app-id|file>] <key> <yes|no>  Save a sandbox setting
-  config reset [<app-id|file>] [<key>]       Forget one or all saved settings
-  desktop add [<app-id|file>]                Add to the application menu
-  desktop remove [<app-id|file>]             Remove from the menu
+  list                                      List installed apps
+  status [<app-id>] [<key>]                 Show the setup, or one app
+  config set [<app-id>] <key> <yes|no>      Save a sandbox setting
+  config reset [<app-id>] [<key>]           Forget one or all saved settings
+  desktop add [<app-id>]                    Add to the application menu
+  desktop remove [<app-id>]                 Remove from the menu
 
   --add-alias, --remove-alias                Manage the shell alias "aim"
 
-<file> is an AppImage. In place of an app-id, it only selects the installed app
-with its id. Without either, commands use the AppImage in the working directory
-if there is exactly one. An app-id may be shortened to a part of it, if that
-matches one installed app; rollback, remove and config ask first.
+<file> is an AppImage. <app-id> selects an installed app. Without one, commands
+use the AppImage in the working directory if there is exactly one. In its place
+you can also give:
+  - an AppImage file: it only selects the installed app with its id
+  - a part of an id, ignoring case: first the whole id, then its start, then
+    any part. It must match exactly one app.
+rollback, remove and config ask first unless the id was given in full.
 
 examples:
   aim.sh add Editor.AppImage
   aim.sh run org.example.Editor --net
+  aim.sh run editor
 
 Options and details: aim.sh <command> --help
 EOF
+}
+
+# Print how <app-id> selects an app, then the lines given as arguments.
+app_selection_help() {
+  cat <<'EOF'
+
+<app-id> selects an installed app. In its place you can also give:
+  - an AppImage file: it only selects the installed app with its id
+  - a part of an id, ignoring case: first the whole id, then its start, then
+    any part. It must match exactly one app.
+EOF
+  printf '%s\n' "$@"
 }
 
 # Print the help of command $1. Every option parse_args accepts belongs here.
 command_usage() {
   case "$1" in
     run) cat <<'EOF'
-usage: aim.sh run [<app-id|file>] [options] [-- <args>...]
+usage: aim.sh run [<app-id>] [options] [-- <args>...]
 
 Run an installed app, in the sandbox unless it was added with --unsandboxed.
 Everything after -- goes to the app.
@@ -123,13 +139,11 @@ Everything after -- goes to the app.
 
 - These options override saved settings, see: aim.sh config --help
 - An unsandboxed app takes only --dry-run and --gui-errors.
-- A file only selects the app: the installed version runs, not the file.
-  If both versions are known and differ, a warning says so (sandboxed apps).
-- Without an app-id or file, the only AppImage in the working directory is used.
-- An app-id may be part of one, ignoring case, if that matches one installed
-  app: first the whole id, then its start, then any part. It is shown, and
-  run does not ask.
 EOF
+    app_selection_help 'Without one, the only AppImage in the working directory is used.' \
+      'It never asks. A file selects only the app: the installed version runs,' \
+      'not the file. If both versions are known and differ, a warning says so' \
+      '(sandboxed apps).'
       ;;
     add) cat <<'EOF'
 usage: aim.sh add [<file> [<app-id>]] [--unsandboxed]
@@ -164,21 +178,18 @@ so is the previous version, see: aim.sh rollback --help
 EOF
       ;;
     rollback) cat <<'EOF'
-usage: aim.sh rollback [<app-id|file>]
+usage: aim.sh rollback [<app-id>]
 
 Swap an app's current and previous version. Run it again to undo.
 
 - Config and data are not rolled back. The older version may not be able to
   read what the newer one saved.
-- Without an app-id or file, the only AppImage in the working directory is used.
-- It asks before using an app-id found in a file.
-- An app-id may be part of one, ignoring case, if that matches one installed
-  app: first the whole id, then its start, then any part. It is shown, and
-  it asks first.
 EOF
+    app_selection_help 'Without one, the only AppImage in the working directory is used.' \
+      'It asks first unless the id was given in full.'
       ;;
     remove) cat <<'EOF'
-usage: aim.sh remove [<app-id|file>] [--purge-data]
+usage: aim.sh remove [<app-id>] [--purge-data]
 
 Delete an app's binaries and menu entry. Its data and saved settings are kept,
 except for a saved "net", so that nothing added later inherits network access.
@@ -186,14 +197,11 @@ except for a saved "net", so that nothing added later inherits network access.
   --purge-data  Delete its data and all settings too. You type the app-id to
                 confirm.
 
-- Without an app-id or file, the only AppImage in the working directory is used.
-- It asks before using an app-id found in a file.
-- An app-id may be part of one, ignoring case, if that matches one installed
-  app: first the whole id, then its start, then any part. It is shown, and
-  it asks first,
-  except with --purge-data, which needs the exact id.
 - Files an unsandboxed app created elsewhere are never deleted.
 EOF
+    app_selection_help 'Without one, the only AppImage in the working directory is used.' \
+      'It asks first unless the id was given in full. --purge-data needs the full' \
+      'id.'
       ;;
     list) cat <<'EOF'
 usage: aim.sh list
@@ -202,7 +210,7 @@ Print the app-ids of all installed apps.
 EOF
       ;;
     status) cat <<'EOF'
-usage: aim.sh status [<app-id|file>] [<key>]
+usage: aim.sh status [<app-id>] [<key>]
        aim.sh status --all
 
 Show one app and its sandbox settings, or the setup and all apps. Without
@@ -219,14 +227,13 @@ With a key, print only its value, for use in scripts:
   desktop                   yes if it is in the application menu
   net, wayland, audio, gpu  What run uses without options, yes or no. Not for
                             unsandboxed apps.
-
-An app-id may be part of one, ignoring case, if that matches one installed app.
-With a key it must be exact, so that scripts get what they ask for.
 EOF
+    app_selection_help 'It never asks. With a key, <app-id> must be exact, so that scripts get what' \
+      'they ask for.'
       ;;
     config) cat <<'EOF'
-usage: aim.sh config set [<app-id|file>] <key> <yes|no>
-       aim.sh config reset [<app-id|file>] [<key>]
+usage: aim.sh config set [<app-id>] <key> <yes|no>
+       aim.sh config reset [<app-id>] [<key>]
 
 Save a sandbox setting for all later runs of an app, or go back to the default.
 Without a key, reset forgets all saved settings.
@@ -239,27 +246,22 @@ keys:
 
 - The options of run override saved settings.
 - Settings cannot be set for an unsandboxed app.
-- Without an app-id or file, the only AppImage in the working directory is used.
-- It asks before using an app-id found in a file.
-- An app-id may be part of one, ignoring case, if that matches one installed
-  app: first the whole id, then its start, then any part. It is shown, and
-  it asks first.
 EOF
+    app_selection_help 'Without one, the only AppImage in the working directory is used.' \
+      'It asks first unless the id was given in full.'
       ;;
     desktop) cat <<'EOF'
-usage: aim.sh desktop add [<app-id|file>]
-       aim.sh desktop remove [<app-id|file>]
+usage: aim.sh desktop add [<app-id>]
+       aim.sh desktop remove [<app-id>]
 
 Add an installed app to the application menu, or remove it from there.
 
 - The menu entry runs the app with its saved settings, see:
   aim.sh config --help
 - Run add again to refresh the entry, e.g. after moving this script.
-- Without an app-id or file, the only AppImage in the working directory is used.
-- An app-id may be part of one, ignoring case, if that matches one installed
-  app: first the whole id, then its start, then any part. It is shown, and
-  it does not ask.
 EOF
+    app_selection_help 'Without one, the only AppImage in the working directory is used.' \
+      'It never asks.'
       ;;
     --add-alias|--remove-alias) cat <<'EOF'
 usage: aim.sh --add-alias [-y]
