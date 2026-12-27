@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+# aim.sh - AppImageMan: run untrusted AppImages in a bubblewrap sandbox.
+# See TEMP/CONCEPT.md for the design.
+#
+# Storage: ~/.var/img/<id>/{app,config,data,cache,state,runtime,tmp}
+# (~/.var/app is reserved for Flatpak.)
+#
+# Future work: separate unprivileged Linux account, seccomp, landlock,
+# resource limits, X11/D-Bus (deliberately not supported).
+
+set -euo pipefail
+
+AIM_ROOT="${AIM_ROOT:-$HOME/.var/img}"
+SANDBOX_HOME=/home/sandbox
+
+die()  { echo "aim: $*" >&2; exit 1; }
+warn() { echo "aim: warning: $*" >&2; }
+
+usage() {
+  cat <<'EOF'
+Usage:
+  aim.sh add <file.AppImage> <app-id>
+  aim.sh run <app-id> [--net] [--no-wayland] [--no-audio] [--no-gpu]
+                      [--clear-cache] [--dry-run] [-- app args...]
+  aim.sh list
+  aim.sh remove <app-id> [--purge-data]
+
+app-id: reverse-DNS style, e.g. com.example.App
+Network is disabled unless --net is given.
+EOF
+}
+
+check_id() {
+  [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "invalid app-id: '${1:-}'"
+  [[ "$1" != *..* ]] || die "invalid app-id: '$1'"
+}
+
+# Read an unsigned little-endian integer of $2 bytes at offset $1 of file $3.
+le_uint() {
+  local off=$1 len=$2 f=$3 bytes b v=0 i
+  bytes=$(od -An -v -tu1 -j "$off" -N "$len" "$f")
+  # shellcheck disable=SC2086
+  set -- $bytes
+  for ((i = $# ; i > 0; i--)); do
+    b=${!i}
+    v=$((v * 256 + b))
+  done
+  echo "$v"
+}
+
+# SquashFS offset of a type-2 AppImage = end of the ELF (ELF64 LE only).
+appimage_offset() {
+  local f=$1 magic class
+  magic=$(od -An -c -N4 "$f" | tr -d ' ')
+  [[ "$magic" == '177ELF' ]] || return 1
+  class=$(od -An -tu1 -j4 -N1 "$f" | tr -d ' ')
+  [[ "$class" == 2 ]] || return 1
+  local shoff shentsize shnum
+  shoff=$(le_uint 40 8 "$f")
+  shentsize=$(le_uint 58 2 "$f")
+  shnum=$(le_uint 60 2 "$f")
+  echo $((shoff + shentsize * shnum))
+}
+
+cmd_add() {
+  local file=${1:-} id=${2:-}
+  [[ -f "$file" ]] || die "no such file: $file"
+  check_id "$id"
+  local dir="$AIM_ROOT/$id"
+  [[ ! -e "$dir/app" ]] || die "$id already added (run: aim.sh remove $id)"
+
+  local tmp
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" EXIT
+
+  local off=""
+  if command -v unsquashfs >/dev/null 2>&1 && off=$(appimage_offset "$file"); then
+    unsquashfs -q -f -o "$off" -d "$tmp/squashfs-root" "$file" >/dev/null \
+      || die "unsquashfs failed"
+  else
+    warn "unsquashfs or ELF64 not available: running the AppImage UNSANDBOXED to extract it"
+    local copy="$tmp/img"
+    cp -- "$file" "$copy"
+    chmod u+x "$copy"
+    (cd "$tmp" && "$copy" --appimage-extract >/dev/null) || die "extraction failed"
+  fi
+
+  [[ -x "$tmp/squashfs-root/AppRun" ]] || die "extracted image has no executable AppRun"
+
+  mkdir -p "$dir"/{config,data,cache,state,runtime,tmp}
+  mv "$tmp/squashfs-root" "$dir/app"
+  chmod -R go-w "$dir/app"
+  echo "added $id -> $dir/app"
+}
+
+cmd_list() {
+  [[ -d "$AIM_ROOT" ]] || return 0
+  local d
+  for d in "$AIM_ROOT"/*/; do
+    [[ -x "${d}app/AppRun" ]] && basename "$d"
+  done
+  return 0
+}
+
+cmd_remove() {
+  local id=${1:-} purge=0
+  check_id "$id"
+  shift
+  [[ "${1:-}" == --purge-data ]] && purge=1
+  local dir="$AIM_ROOT/$id"
+  [[ -d "$dir" ]] || die "unknown app: $id"
+  if ((purge)); then
+    read -r -p "Delete ALL data for $id in $dir? Type the app-id to confirm: " ans
+    [[ "$ans" == "$id" ]] || die "aborted"
+    rm -rf -- "$dir"
+    echo "purged $id"
+  else
+    rm -rf -- "$dir/app"
+    echo "removed binaries of $id (data kept in $dir; use --purge-data to delete)"
+  fi
+}
+
+cmd_run() {
+  local id=${1:-} net=0 wayland=1 audio=1 gpu=1 clear=0 dry=0
+  check_id "$id"
+  shift
+  while (($#)); do
+    case "$1" in
+      --net) net=1 ;;
+      --no-wayland) wayland=0 ;;
+      --no-audio) audio=0 ;;
+      --no-gpu) gpu=0 ;;
+      --clear-cache) clear=1 ;;
+      --dry-run) dry=1 ;;
+      --) shift; break ;;
+      *) die "unknown option: $1" ;;
+    esac
+    shift
+  done
+
+  local dir="$AIM_ROOT/$id" uid host_rt
+  uid=$(id -u)
+  [[ -x "$dir/app/AppRun" ]] || die "$id is not installed (aim.sh add)"
+  ((dry)) || command -v bwrap >/dev/null 2>&1 || die "bwrap not found"
+  host_rt="${XDG_RUNTIME_DIR:-/run/user/$uid}"
+
+  # Temporary dirs start empty and are wiped on exit.
+  wipe_tmp() { rm -rf "$dir/runtime" "$dir/tmp"; }
+  wipe_tmp
+  mkdir -p "$dir"/{config,data,cache,state,runtime,tmp}
+  ((clear)) && { rm -rf "$dir/cache"; mkdir -p "$dir/cache"; }
+
+  local rt="/run/user/$uid"
+  local -a args=(
+    --unshare-all --die-with-parent --new-session
+    --clearenv
+    --ro-bind /usr /usr
+    --proc /proc
+    --dev /dev
+    --tmpfs /run
+    --dir "$rt"
+    --perms 0700 --tmpfs "$rt"
+    --bind "$dir/tmp" /tmp
+    --ro-bind "$dir/app" /app
+    --dir "$SANDBOX_HOME"
+    --bind "$dir/config" "$SANDBOX_HOME/.config"
+    --bind "$dir/data"   "$SANDBOX_HOME/.local/share"
+    --bind "$dir/cache"  "$SANDBOX_HOME/.cache"
+    --bind "$dir/state"  "$SANDBOX_HOME/.local/state"
+    --setenv HOME "$SANDBOX_HOME"
+    --setenv XDG_CONFIG_HOME "$SANDBOX_HOME/.config"
+    --setenv XDG_DATA_HOME "$SANDBOX_HOME/.local/share"
+    --setenv XDG_CACHE_HOME "$SANDBOX_HOME/.cache"
+    --setenv XDG_STATE_HOME "$SANDBOX_HOME/.local/state"
+    --setenv XDG_RUNTIME_DIR "$rt"
+    --setenv TMPDIR /tmp
+    --setenv PATH /app/usr/bin:/usr/local/bin:/usr/bin:/bin
+    --setenv APPDIR /app
+    --setenv LANG "${LANG:-C.UTF-8}"
+  )
+
+  # Merged-/usr layouts use symlinks; otherwise bind the real dirs.
+  local p
+  for p in bin sbin lib lib32 lib64; do
+    if [[ -L /$p ]]; then
+      args+=(--symlink "$(readlink "/$p")" "/$p")
+    elif [[ -d /$p ]]; then
+      args+=(--ro-bind "/$p" "/$p")
+    fi
+  done
+
+  # Minimal /etc.
+  local e
+  for e in ld.so.cache ld.so.conf ld.so.conf.d fonts ssl/certs localtime \
+           alternatives; do
+    [[ -e /etc/$e ]] && args+=(--ro-bind "/etc/$e" "/etc/$e")
+  done
+  [[ -e /etc/ssl/certs ]] && [[ -d /etc/ca-certificates ]] \
+    && args+=(--ro-bind /etc/ca-certificates /etc/ca-certificates)
+
+  if ((net)); then
+    args+=(--share-net)
+    [[ -e /etc/resolv.conf ]] && args+=(--ro-bind /etc/resolv.conf /etc/resolv.conf)
+  fi
+
+  if ((wayland)); then
+    local wd="${WAYLAND_DISPLAY:-wayland-0}"
+    if [[ -S "$host_rt/$wd" ]]; then
+      args+=(--ro-bind "$host_rt/$wd" "$rt/$wd" --setenv WAYLAND_DISPLAY "$wd")
+    else
+      warn "wayland socket $host_rt/$wd not found"
+    fi
+  fi
+
+  if ((audio)); then
+    local found=0
+    if [[ -S "$host_rt/pipewire-0" ]]; then
+      args+=(--ro-bind "$host_rt/pipewire-0" "$rt/pipewire-0"); found=1
+    fi
+    if [[ -S "$host_rt/pulse/native" ]]; then
+      args+=(--dir "$rt/pulse" --ro-bind "$host_rt/pulse/native" "$rt/pulse/native"
+             --setenv PULSE_SERVER "unix:$rt/pulse/native"); found=1
+    fi
+    ((found)) || warn "no PipeWire/Pulse socket found in $host_rt"
+  fi
+
+  if ((gpu)); then
+    if [[ -d /dev/dri ]]; then
+      args+=(--dev-bind /dev/dri /dev/dri)
+      [[ -d /sys/dev/char ]] && args+=(--ro-bind /sys/dev/char /sys/dev/char)
+      [[ -d /sys/devices ]] && args+=(--ro-bind /sys/devices /sys/devices)
+    else
+      warn "/dev/dri not found"
+    fi
+  fi
+
+  args+=(--chdir "$SANDBOX_HOME" /app/AppRun "$@")
+
+  if ((dry)); then
+    printf 'bwrap'
+    printf ' %q' "${args[@]}"
+    printf '\n'
+    wipe_tmp
+    return 0
+  fi
+
+  trap wipe_tmp EXIT
+  # No exec: the trap must run after the app exits.
+  bwrap "${args[@]}"
+}
+
+main() {
+  local cmd=${1:-}
+  shift || true
+  case "$cmd" in
+    add) cmd_add "$@" ;;
+    run) cmd_run "$@" ;;
+    list) cmd_list ;;
+    remove) cmd_remove "$@" ;;
+    -h|--help|help|"") usage ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+main "$@"
