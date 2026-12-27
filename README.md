@@ -103,3 +103,7 @@ Wherever an app id is expected you can give part of it, an AppImage file, or not
 - [Sandbox](docs/sandbox.md): policy, saved settings, security notes, limitations
 - [Unsandboxed apps](docs/unsandboxed.md)
 - [Storage and updates](docs/storage.md)
+
+## License
+
+[MIT](LICENSE)
