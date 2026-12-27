@@ -74,20 +74,20 @@ usage() {
   cat <<'EOF'
 usage: aim.sh <command> [options]
 
-  run [<app-id>] [-- <args>...]             Run an app
-  add [<file> [<app-id>]]                   Install an AppImage
-  update [<file> [<app-id>]]                Install a new version, keep data
-  rollback [<app-id>]                       Swap back to the previous version
-  remove [<app-id>]                         Uninstall, keep data
+  run [<app-id>] [-- <args>...]         Run an app
+  add [<file> [<app-id>]]               Install an AppImage
+  update [<file> [<app-id>]]            Install a new version, keep data
+  rollback [<app-id>]                   Swap back to the previous version
+  remove [<app-id>]                     Uninstall, keep data
 
-  list                                      List installed apps
-  status [<app-id>] [<key>]                 Show the setup, or one app
-  config set [<app-id>] <key> <yes|no>      Save a sandbox setting
-  config reset [<app-id>] [<key>]           Forget one or all saved settings
-  desktop add [<app-id>]                    Add to the application menu
-  desktop remove [<app-id>]                 Remove from the menu
+  list                                  List installed apps
+  status [<app-id>] [<key>]             Show the setup, or one app
+  config set [<app-id>] <key> <yes|no>  Save a sandbox setting
+  config reset [<app-id>] [<key>]       Forget one or all saved settings
+  desktop add [<app-id>]                Add to the application menu
+  desktop remove [<app-id>]             Remove from the menu
 
-  --add-alias, --remove-alias                Manage the shell alias "aim"
+  --add-alias, --remove-alias           Manage the shell alias "aim"
 
 <file> is an AppImage. <app-id> selects an installed app. Without one, commands
 use the AppImage in the working directory if there is exactly one. In its place
