@@ -2,7 +2,7 @@
 
 `aim.sh` runs untrusted AppImages in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox. Each app gets its own persistent storage, no access to your home directory, and no network unless you allow it.
 
-> **Status: early.** Not yet tested with a real `bwrap` or a real AppImage. Do not rely on it for isolation until you have verified it on your system.
+> **Status: early.** Tested only with a synthetic AppImage in a container, not with real apps, Wayland, audio or GPU. Do not rely on it for isolation until you have verified it on your system.
 
 ## Requirements
 

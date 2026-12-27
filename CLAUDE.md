@@ -14,7 +14,9 @@ AIM_ROOT=<temp dir> ./aim.sh run <id> --dry-run   # needs <temp dir>/<id>/app/Ap
 
 - Always set `AIM_ROOT` to a temp dir when testing, so real app data is not touched.
 - `--dry-run` returns before the cleanup trap and the `bwrap` call. To cover those, put a stub `bwrap` first on `PATH` and do a normal `run`.
-- The devcontainer has no `bwrap`, `unsquashfs` or `shellcheck`. Say so when something was not tested for real.
+- The devcontainer has `bwrap`, `squashfs-tools` and `shellcheck`. `bwrap --proc` fails there with "Can't mount proc" unless the container was started with `--security-opt unmask=ALL`. Do not change `aim.sh` to work around this; for tests, use a `bwrap` wrapper on `PATH` that swaps `--proc /proc` for `--ro-bind /proc /proc`.
+- Fixture AppImage: `mksquashfs src fs.sqfs`, then `cat /bin/true fs.sqfs > T.AppImage`, where `src/AppRun` is an executable script.
+- The devcontainer has no Wayland, audio or GPU. Say so when something was not tested for real.
 
 ## Security invariants
 
