@@ -1,6 +1,6 @@
 # App Image Manager
 
-`aim.sh` is the whole project: a single bash script that extracts AppImages and runs them under bubblewrap, or, for apps added with `--unsandboxed`, stores and runs the original file. Usage and sandbox policy are in `README.md`; keep it, `usage()` (the overview) and `command_usage()` (one text per command) in sync with the code. Every command and option needs its help text.
+`aim.sh` is the whole project: a single bash script that extracts AppImages and runs them under bubblewrap, or, for apps added with `--unsandboxed`, stores and runs the original file. Usage and sandbox policy are in `README.md` and `docs/`; keep them, `usage()` (the overview) and `command_usage()` (one text per command) in sync with the code. Every command and option needs its help text.
 
 ## Checks
 
@@ -22,7 +22,7 @@ AIM_ROOT=<temp dir> ./aim.sh run <id> --dry-run   # needs <temp dir>/<id>/app/Ap
 
 Do not weaken these without asking:
 
-- Deny by default. New host access needs a flag, and a row in the README policy table.
+- Deny by default. New host access needs a flag, and a row in the policy table in `docs/sandbox.md`.
 - Never bind the host home, the whole host `XDG_RUNTIME_DIR`, or a D-Bus socket. Bind individual sockets only.
 - `--share-net` only with `--net`, or a `net` setting the user saved with `config set`.
 - Saved settings live in `<id>/policy/`, outside every directory mounted in the sandbox. Read them only through `read_saved`; an invalid one makes `run` abort, never fall back to the default.
