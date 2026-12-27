@@ -88,7 +88,7 @@ cd ~/Downloads && aim add && aim run       # the only AppImage in this directory
 | `--dry-run` | Print the `bwrap` command instead of running it; changes nothing on disk, apart from a temporary directory if the app is given as a file |
 | `--gui-errors` | Also show aim's own errors with `kdialog` or `notify-send`. Used by menu entries; errors of the app itself go to the journal |
 
-Options go after the command. Unknown options and extra arguments are errors (exit status 2), and nothing is changed. `-h` or `--help` works after any command.
+Options go after the command. Unknown options and extra arguments are errors (exit status 2), and nothing is changed. `aim.sh --help` prints an overview; `aim.sh <command> --help` or `aim.sh help <command>` explains one command and its options.
 
 `status <app-id> <key>` prints a single value for use in scripts. Keys: `dir`, `installed`, `sandbox`, `rollback`, `desktop`, `net`, `wayland`, `audio`, `gpu`. All but `dir` are `yes` or `no`; the last four are what `run` uses without options, and are an error for unsandboxed apps. `sandbox` is an error if the app is not installed.
 

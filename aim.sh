@@ -20,6 +20,7 @@ SANDBOX_HOME=/home/sandbox
 # Set by parse_args and read by the cmd_* functions. Nothing else assigns them,
 # except that resolve_target sets OPT_ID.
 COMMAND=""
+OPT_HELP_TOPIC=""    # help; a command, empty = the overview
 OPT_ID=""            # app-id, already checked; empty = derive it from OPT_FILE.
                      # resolve_target does that for all but add and update
 OPT_FILE=""          # AppImage to add or update from, or to derive the app-id from
@@ -59,67 +60,188 @@ gui_error() {
     || notify-send -- aim "$1" >/dev/null 2>&1 || true
 }
 warn() { echo "aim: warning: $*" >&2; }
-usage_error() { echo "aim: $* (see: aim.sh --help)" >&2; exit 2; }
+usage_error() {
+  local topic=""
+  ! is_command "$COMMAND" || topic="$COMMAND "
+  echo "aim: $* (see: aim.sh $topic--help)" >&2
+  exit 2
+}
 
 usage() {
   cat <<'EOF'
 usage: aim.sh <command> [options]
 
-<app> is an app-id or an AppImage file, see below.
+  run [<app-id|file>] [-- <args>...]     Run an app
+  add [<file> [<app-id>]]                Install an AppImage
+  update [<file> [<app-id>]]             Install a new version, keep the data
+  rollback <app-id|file>                 Swap back to the previous version
+  remove <app-id|file>                   Uninstall, keep the data
 
-apps:
-  add [<file.AppImage> [<app-id>]]   Extract an AppImage and store it as an app
-    --unsandboxed                    Store it as is and run it with full access
-                                     to your account
-  update [<file.AppImage> [<app-id>]]
-                                     Replace an app's version, keeping its data
-    -y, --yes                        Do not ask for confirmation
-  rollback <app>                     Swap back to the previous version
-  remove <app>                       Delete an app's binaries, keep its data
-    --purge-data                     Delete its data too (always asks)
-  list                               List installed apps
-  status [<app> [<key>]]             Show the setup, or one app and its settings
-                                     With a key, print only its value: dir,
-                                     installed, sandbox, rollback, desktop,
-                                     or a setting (below)
+  list                                   List installed apps
+  status [<app-id|file> [<key>]]         Show the setup, or one app
+  config set <app-id|file> <key> <yes|no>
+                                         Save a sandbox setting
+  config reset <app-id|file> [<key>]     Forget one or all saved settings
+  desktop add [<app-id|file>]            Add to the application menu
+  desktop remove <app-id|file>           Remove from the menu
 
-sandbox (an --unsandboxed app takes no options but --dry-run and --gui-errors):
-  run [<app>] [-- <app args>...]     Run an app in the sandbox
-    --net, --no-net                  Network access (default: no)
-    --wayland, --no-wayland          Wayland socket (default: yes)
-    --audio, --no-audio              Audio sockets (default: yes)
-    --gpu, --no-gpu                  GPU devices (default: yes)
-    --clear-cache                    Empty the app's cache first
-    --dry-run                        Print the bwrap command, change nothing
-    --gui-errors                     Also show aim's own errors in a dialog
-  config set <app> <key> <yes|no>
-                                     Save a setting for all later runs
-  config reset <app> [<key>]         Forget one saved setting, or all of them
-                                     Keys: net, wayland, audio, gpu. A run
-                                     option overrides the saved setting.
+  --add-alias, --remove-alias            Manage the shell alias "aim"
 
-application menu:
-  desktop add [<app>]                Add an app to the menu, or refresh its entry
-  desktop remove <app>               Remove it from the menu
+<file> is an AppImage. In place of an app-id, it only selects the installed app
+with its id. run, add, update and desktop add default to the only AppImage in
+the working directory.
 
-shell alias (~/.bashrc and ~/.zshrc, asks for each; -y or --yes to skip):
-  --add-alias                        Add the alias "aim" for this script
-  --remove-alias                     Remove it
+examples:
+  aim.sh add Editor.AppImage
+  aim.sh run org.example.Editor --net
 
-  -h, --help                         Print this help
-
-app-id is reverse-DNS style, e.g. com.example.App. If add or update is given
-none, it is taken from the AppImage's metadata or file name. update --yes
-needs it for an unsandboxed app.
-
-An <app> that contains a "/" or ends in .AppImage is a file. It only selects the
-installed app with the app-id taken from it: run starts the installed version,
-not the file. rollback, remove and config ask before they use such an app-id.
-
-add, update, run and desktop add use the AppImage in the working directory if
-none is given and there is exactly one. add --unsandboxed and update --yes
-always need the file.
+Options and details: aim.sh <command> --help
 EOF
+}
+
+# Print the help of command $1. Every option parse_args accepts belongs here.
+command_usage() {
+  case "$1" in
+    run) cat <<'EOF'
+usage: aim.sh run [<app-id|file>] [options] [-- <args>...]
+
+Run an installed app, in the sandbox unless it was added with --unsandboxed.
+Everything after -- goes to the app.
+
+  --net, --no-net          Network access, including services on localhost and
+                           your LAN (default: no)
+  --wayland, --no-wayland  Wayland socket (default: yes)
+  --audio, --no-audio      Audio sockets, may include the microphone
+                           (default: yes)
+  --gpu, --no-gpu          GPU devices (default: yes)
+  --clear-cache            Empty the app's cache first
+  --dry-run                Print the command that would run, change nothing
+  --gui-errors             Also show aim's own errors in a dialog
+
+- These options override saved settings, see: aim.sh config --help
+- An unsandboxed app takes only --dry-run and --gui-errors.
+- A file only selects the app: the installed version runs, not the file.
+- Without an app-id or file, the only AppImage in the working directory is used.
+EOF
+      ;;
+    add) cat <<'EOF'
+usage: aim.sh add [<file> [<app-id>]] [--unsandboxed]
+
+Extract an AppImage and store it as an app that runs in the sandbox.
+
+  --unsandboxed  Store the file as is and run it without a sandbox, with FULL
+                 ACCESS to your account, files and network. Needs the file.
+
+- Without a file, the only AppImage in the working directory is used.
+- Without an app-id, it is taken from the AppImage's metadata or file name, and
+  refused if that id already has data. Pass the id to use that data.
+- App-ids are reverse-DNS style, e.g. com.example.App, and must not end in
+  .AppImage.
+EOF
+      ;;
+    update) cat <<'EOF'
+usage: aim.sh update [<file> [<app-id>]] [-y]
+
+Replace an installed app's version. Its data and saved settings are kept, and
+so is the previous version, see: aim.sh rollback --help
+
+  -y, --yes  Do not ask for confirmation. Needs the file, and for an
+             unsandboxed app also the app-id.
+
+- Without a file, the only AppImage in the working directory is used.
+- Without an app-id, it is taken from the AppImage's metadata or file name. If
+  you added the app under an id of your own, pass that.
+EOF
+      ;;
+    rollback) cat <<'EOF'
+usage: aim.sh rollback <app-id|file>
+
+Swap an app's current and previous version. Run it again to undo.
+
+- Config and data are not rolled back. The older version may not be able to
+  read what the newer one saved.
+- Given a file, it asks before using the app-id found in it.
+EOF
+      ;;
+    remove) cat <<'EOF'
+usage: aim.sh remove <app-id|file> [--purge-data]
+
+Delete an app's binaries and menu entry. Its data and saved settings are kept,
+except for a saved "net", so that nothing added later inherits network access.
+
+  --purge-data  Delete its data and all settings too. You type the app-id to
+                confirm.
+
+- Given a file, it asks before using the app-id found in it.
+- Files an unsandboxed app created elsewhere are never deleted.
+EOF
+      ;;
+    list) cat <<'EOF'
+usage: aim.sh list
+
+Print the app-ids of all installed apps.
+EOF
+      ;;
+    status) cat <<'EOF'
+usage: aim.sh status [<app-id|file> [<key>]]
+
+Show the setup and all apps, or one app and its sandbox settings.
+
+With a key, print only its value, for use in scripts:
+  dir                       The app's storage directory
+  installed                 yes or no
+  sandbox                   yes, or no for an unsandboxed app
+  rollback                  yes if there is a previous version
+  desktop                   yes if it is in the application menu
+  net, wayland, audio, gpu  What run uses without options, yes or no. Not for
+                            unsandboxed apps.
+EOF
+      ;;
+    config) cat <<'EOF'
+usage: aim.sh config set <app-id|file> <key> <yes|no>
+       aim.sh config reset <app-id|file> [<key>]
+
+Save a sandbox setting for all later runs of an app, or go back to the default.
+Without a key, reset forgets all saved settings.
+
+keys:
+  net      Network access (default: no). With "yes", EVERY run has it.
+  wayland  Wayland socket (default: yes)
+  audio    Audio sockets, may include the microphone (default: yes)
+  gpu      GPU devices (default: yes)
+
+- The options of run override saved settings.
+- Settings cannot be set for an unsandboxed app.
+- Given a file, it asks before using the app-id found in it.
+EOF
+      ;;
+    desktop) cat <<'EOF'
+usage: aim.sh desktop add [<app-id|file>]
+       aim.sh desktop remove <app-id|file>
+
+Add an installed app to the application menu, or remove it from there.
+
+- The menu entry runs the app with its saved settings, see:
+  aim.sh config --help
+- Run add again to refresh the entry, e.g. after moving this script.
+- Without an app-id or file, add uses the only AppImage in the working
+  directory.
+EOF
+      ;;
+    --add-alias|--remove-alias) cat <<'EOF'
+usage: aim.sh --add-alias [-y]
+       aim.sh --remove-alias [-y]
+
+Add the shell alias "aim" for this script to ~/.bashrc and ~/.zshrc, or remove
+it. Files that do not exist are skipped.
+
+  -y, --yes  Do not ask for each file
+
+If you move this script, remove the alias and add it again.
+EOF
+      ;;
+    *) die "no help for: $1 (internal bug)" ;;
+  esac
 }
 
 # ── Argument parsing ─────────────────────────────────────────────────────────
@@ -127,6 +249,14 @@ EOF
 check_id() {
   [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "invalid app-id: '${1:-}'"
   [[ "$1" != *..* ]] || die "invalid app-id: '$1'"
+}
+
+is_command() {
+  case "$1" in
+    add|update|rollback|run|config|desktop|list|status|remove) ;;
+    --add-alias|--remove-alias) ;;
+    *) return 1 ;;
+  esac
 }
 
 check_policy_key() {
@@ -178,16 +308,23 @@ parse_args() {
   COMMAND=${1:-help}
   shift || true
   case "$COMMAND" in
-    add|update|rollback|run|config|desktop|list|status|remove) ;;
-    --add-alias|--remove-alias) ;;
-    -h|--help|help) COMMAND=help; return 0 ;;
-    *) echo "aim: unknown command: $COMMAND" >&2; usage >&2; exit 2 ;;
+    -h|--help|help)
+      COMMAND=help
+      (($# <= 1)) || usage_error "unexpected argument for help: $2"
+      case "${1:-}" in
+        ""|-h|--help) ;;
+        *) is_command "$1" || usage_error "unknown command: $1"
+           OPT_HELP_TOPIC=$1 ;;
+      esac
+      return 0
+      ;;
   esac
+  is_command "$COMMAND" || usage_error "unknown command: $COMMAND"
 
   local -a pos=()
   while (($#)); do
     case "$1" in
-      -h|--help) COMMAND=help; return 0 ;;
+      -h|--help) OPT_HELP_TOPIC=$COMMAND COMMAND=help; return 0 ;;
       -*) ;;
       *) pos+=("$1"); shift; continue ;;
     esac
@@ -1445,7 +1582,7 @@ main() {
     remove) cmd_remove ;;
     --add-alias) cmd_add_alias ;;
     --remove-alias) cmd_remove_alias ;;
-    help) usage ;;
+    help) if [[ -n "$OPT_HELP_TOPIC" ]]; then command_usage "$OPT_HELP_TOPIC"; else usage; fi ;;
     *) die "unhandled command: $COMMAND (internal bug)" ;;
   esac
 }

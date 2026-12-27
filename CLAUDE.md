@@ -1,6 +1,6 @@
 # App Image Manager
 
-`aim.sh` is the whole project: a single bash script that extracts AppImages and runs them under bubblewrap, or, for apps added with `--unsandboxed`, stores and runs the original file. Usage and sandbox policy are in `README.md`; keep it and `usage()` in sync with the code.
+`aim.sh` is the whole project: a single bash script that extracts AppImages and runs them under bubblewrap, or, for apps added with `--unsandboxed`, stores and runs the original file. Usage and sandbox policy are in `README.md`; keep it, `usage()` (the overview) and `command_usage()` (one text per command) in sync with the code. Every command and option needs its help text.
 
 ## Checks
 
