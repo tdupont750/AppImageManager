@@ -22,7 +22,7 @@
 ./aim.sh update ~/Downloads/Editor-2.0.AppImage       # asks first, -y to skip
 ./aim.sh rollback org.example.Editor                 # back to the previous version
 ./aim.sh list
-./aim.sh status                                       # setup and all apps
+./aim.sh status --all                                 # setup and all apps
 ./aim.sh status org.example.Editor                    # one app and its sandbox settings
 ./aim.sh config set org.example.Editor net yes        # save a setting for later runs
 ./aim.sh config reset org.example.Editor net          # forget it
@@ -73,7 +73,11 @@ cd ~/Downloads && aim add && aim run       # the only AppImage in this directory
 - The file could claim another app's id. `rollback`, `remove` and `config` therefore ask first (`remove --purge-data` has you type the id, as always). Scripts should pass the id.
 - If you added the app under an id of your own, its file does not lead to it; pass that id. An id taken from the file name changes if you rename the file.
 
-`add`, `update`, `run` and `desktop add` need no argument if the working directory contains exactly one AppImage. They print the one they use. `add --unsandboxed` and `update --yes` always need the file, all other commands an app-id or file.
+If you give neither an app-id nor a file, commands use the AppImage in the working directory, provided there is exactly one, and print which one that is:
+
+- `rollback`, `remove`, `config` and `add --unsandboxed` ask first. `update --yes` never asks, so it needs the file.
+- `status` shows everything if there is no AppImage or more than one. `status --all` always does.
+- `status net` and `config reset net` mean the key `net`. App ids therefore must not be the name of a `status` key.
 
 ### Run options
 

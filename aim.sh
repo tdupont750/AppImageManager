@@ -28,7 +28,8 @@ OPT_FILE_DEFAULT=0   # OPT_FILE was not given but found in the working directory
 OPT_UNSANDBOXED=0    # add
 OPT_YES=0            # update, --add-alias, --remove-alias
 OPT_PURGE=0          # remove
-OPT_STATUS_KEY=""    # status; empty = the full table
+OPT_STATUS_KEY=""    # status; empty = all of them
+OPT_ALL=0            # status; the full table, even if there is a default app
 OPT_CONFIG_VERB=""   # config: set or reset
 OPT_CONFIG_KEY=""    # config; empty = every key (reset only)
 OPT_CONFIG_VALUE=""  # config set
@@ -45,6 +46,7 @@ declare -rA POLICY_DEFAULT=([net]=no [wayland]=yes [audio]=yes [gpu]=yes)
 declare -A POLICY=()         # effective values, set by resolve_policy
 declare -A POLICY_SOURCE=()  # flag, saved or default; set by resolve_policy
 
+IMAGES=()            # AppImages in the working directory, set by find_images
 SANDBOX_ARGS=()      # bwrap arguments, set by build_sandbox_args
 
 # ── Messages ─────────────────────────────────────────────────────────────────
@@ -71,24 +73,24 @@ usage() {
   cat <<'EOF'
 usage: aim.sh <command> [options]
 
-  run [<app-id|file>] [-- <args>...]       Run an app
-  add [<file> [<app-id>]]                  Install an AppImage
-  update [<file> [<app-id>]]               Install a new version, keep the data
-  rollback <app-id|file>                   Swap back to the previous version
-  remove <app-id|file>                     Uninstall, keep the data
+  run [<app-id|file>] [-- <args>...]         Run an app
+  add [<file> [<app-id>]]                    Install an AppImage
+  update [<file> [<app-id>]]                 Install a new version, keep data
+  rollback [<app-id|file>]                   Swap back to the previous version
+  remove [<app-id|file>]                     Uninstall, keep data
 
-  list                                     List installed apps
-  status [<app-id|file> [<key>]]           Show the setup, or one app
-  config set <app-id|file> <key> <yes|no>  Save a sandbox setting
-  config reset <app-id|file> [<key>]       Forget one or all saved settings
-  desktop add [<app-id|file>]              Add to the application menu
-  desktop remove <app-id|file>             Remove from the menu
+  list                                       List installed apps
+  status [<app-id|file>] [<key>]             Show the setup, or one app
+  config set [<app-id|file>] <key> <yes|no>  Save a sandbox setting
+  config reset [<app-id|file>] [<key>]       Forget one or all saved settings
+  desktop add [<app-id|file>]                Add to the application menu
+  desktop remove [<app-id|file>]             Remove from the menu
 
-  --add-alias, --remove-alias              Manage the shell alias "aim"
+  --add-alias, --remove-alias                Manage the shell alias "aim"
 
 <file> is an AppImage. In place of an app-id, it only selects the installed app
-with its id. run, add, update and desktop add default to the only AppImage in
-the working directory.
+with its id. Without either, commands use the AppImage in the working directory
+if there is exactly one.
 
 examples:
   aim.sh add Editor.AppImage
@@ -129,13 +131,14 @@ usage: aim.sh add [<file> [<app-id>]] [--unsandboxed]
 Extract an AppImage and store it as an app that runs in the sandbox.
 
   --unsandboxed  Store the file as is and run it without a sandbox, with FULL
-                 ACCESS to your account, files and network. Needs the file.
+                 ACCESS to your account, files and network. Asks first if you
+                 do not name the file.
 
 - Without a file, the only AppImage in the working directory is used.
 - Without an app-id, it is taken from the AppImage's metadata or file name, and
   refused if that id already has data. Pass the id to use that data.
 - App-ids are reverse-DNS style, e.g. com.example.App, and must not end in
-  .AppImage.
+  .AppImage or be a key of status, e.g. net.
 EOF
       ;;
     update) cat <<'EOF'
@@ -153,17 +156,18 @@ so is the previous version, see: aim.sh rollback --help
 EOF
       ;;
     rollback) cat <<'EOF'
-usage: aim.sh rollback <app-id|file>
+usage: aim.sh rollback [<app-id|file>]
 
 Swap an app's current and previous version. Run it again to undo.
 
 - Config and data are not rolled back. The older version may not be able to
   read what the newer one saved.
-- Given a file, it asks before using the app-id found in it.
+- Without an app-id or file, the only AppImage in the working directory is used.
+- It asks before using an app-id found in a file.
 EOF
       ;;
     remove) cat <<'EOF'
-usage: aim.sh remove <app-id|file> [--purge-data]
+usage: aim.sh remove [<app-id|file>] [--purge-data]
 
 Delete an app's binaries and menu entry. Its data and saved settings are kept,
 except for a saved "net", so that nothing added later inherits network access.
@@ -171,7 +175,8 @@ except for a saved "net", so that nothing added later inherits network access.
   --purge-data  Delete its data and all settings too. You type the app-id to
                 confirm.
 
-- Given a file, it asks before using the app-id found in it.
+- Without an app-id or file, the only AppImage in the working directory is used.
+- It asks before using an app-id found in a file.
 - Files an unsandboxed app created elsewhere are never deleted.
 EOF
       ;;
@@ -182,9 +187,14 @@ Print the app-ids of all installed apps.
 EOF
       ;;
     status) cat <<'EOF'
-usage: aim.sh status [<app-id|file> [<key>]]
+usage: aim.sh status [<app-id|file>] [<key>]
+       aim.sh status --all
 
-Show the setup and all apps, or one app and its sandbox settings.
+Show one app and its sandbox settings, or the setup and all apps. Without
+arguments, it shows the app of the only AppImage in the working directory, or
+everything if there is none or more than one.
+
+  --all  Always show the setup and all apps
 
 With a key, print only its value, for use in scripts:
   dir                       The app's storage directory
@@ -197,8 +207,8 @@ With a key, print only its value, for use in scripts:
 EOF
       ;;
     config) cat <<'EOF'
-usage: aim.sh config set <app-id|file> <key> <yes|no>
-       aim.sh config reset <app-id|file> [<key>]
+usage: aim.sh config set [<app-id|file>] <key> <yes|no>
+       aim.sh config reset [<app-id|file>] [<key>]
 
 Save a sandbox setting for all later runs of an app, or go back to the default.
 Without a key, reset forgets all saved settings.
@@ -211,20 +221,20 @@ keys:
 
 - The options of run override saved settings.
 - Settings cannot be set for an unsandboxed app.
-- Given a file, it asks before using the app-id found in it.
+- Without an app-id or file, the only AppImage in the working directory is used.
+- It asks before using an app-id found in a file.
 EOF
       ;;
     desktop) cat <<'EOF'
 usage: aim.sh desktop add [<app-id|file>]
-       aim.sh desktop remove <app-id|file>
+       aim.sh desktop remove [<app-id|file>]
 
 Add an installed app to the application menu, or remove it from there.
 
 - The menu entry runs the app with its saved settings, see:
   aim.sh config --help
 - Run add again to refresh the entry, e.g. after moving this script.
-- Without an app-id or file, add uses the only AppImage in the working
-  directory.
+- Without an app-id or file, the only AppImage in the working directory is used.
 EOF
       ;;
     --add-alias|--remove-alias) cat <<'EOF'
@@ -258,11 +268,22 @@ is_command() {
   esac
 }
 
-check_policy_key() {
+is_policy_key() {
   case "$1" in
     net|wayland|audio|gpu) ;;
-    *) usage_error "unknown setting: '$1'; use net, wayland, audio or gpu" ;;
+    *) return 1 ;;
   esac
+}
+
+is_status_key() {
+  case "$1" in
+    dir|installed|sandbox|rollback|desktop) ;;
+    *) is_policy_key "$1" ;;
+  esac
+}
+
+check_policy_key() {
+  is_policy_key "$1" || usage_error "unknown setting: '$1'; use net, wayland, audio or gpu"
 }
 
 # True if $1 names an AppImage file, not an app-id. Must not look at the disk:
@@ -281,23 +302,29 @@ set_target() {
   fi
 }
 
-# Use the only AppImage in the working directory. $1 is what the command needs.
-# Never call this for a command that deletes or grants something.
-default_image() {
+# Set IMAGES to the AppImages in the working directory.
+find_images() {
   local f
-  local -a images=()
+  IMAGES=()
   # With "./", a name starting with "-" is not taken for an option.
   for f in ./*.[Aa][Pp][Pp][Ii][Mm][Aa][Gg][Ee]; do
-    [[ ! -f "$f" ]] || images+=("$f")
+    [[ ! -f "$f" ]] || IMAGES+=("$f")
   done
-  ((${#images[@]} > 0)) \
+}
+
+# Use the only AppImage in the working directory. $1 is what the command needs.
+# If the command deletes, downgrades or grants something, resolve_target must
+# ask first. Call this only if the argument is missing, not if it is empty.
+default_image() {
+  find_images
+  ((${#IMAGES[@]} > 0)) \
     || usage_error "$COMMAND needs $1; there is no AppImage in the working directory"
-  if ((${#images[@]} > 1)); then
+  if ((${#IMAGES[@]} > 1)); then
     echo "aim: AppImages in the working directory:" >&2
-    printf '  %q\n' "${images[@]}" >&2
+    printf '  %q\n' "${IMAGES[@]}" >&2
     usage_error "$COMMAND needs $1; there is more than one AppImage to choose from"
   fi
-  OPT_FILE=${images[0]}
+  OPT_FILE=${IMAGES[0]}
   OPT_FILE_DEFAULT=1
 }
 
@@ -333,6 +360,7 @@ parse_args() {
       "--add-alias -y"|"--add-alias --yes") OPT_YES=1 ;;
       "--remove-alias -y"|"--remove-alias --yes") OPT_YES=1 ;;
       "remove --purge-data") OPT_PURGE=1 ;;
+      "status --all") OPT_ALL=1 ;;
       "run --net"|"run --wayland"|"run --audio"|"run --gpu")
         OPT_POLICY[${1#--}]=yes ;;
       "run --no-net"|"run --no-wayland"|"run --no-audio"|"run --no-gpu")
@@ -351,8 +379,7 @@ parse_args() {
     add|update)
       ((n <= 2)) || usage_error "unexpected argument for $COMMAND: ${pos[2]}"
       if ((n == 0)); then
-        # Full access must not depend on what happens to be in a directory.
-        ((!OPT_UNSANDBOXED)) || usage_error "add --unsandboxed needs an AppImage file"
+        # Nobody would get to check which file it is.
         ((!OPT_YES)) || usage_error "update --yes needs an AppImage file"
         default_image "an AppImage file"
       else
@@ -363,6 +390,9 @@ parse_args() {
         check_id "${pos[1]}"
         [[ "$COMMAND" != add ]] || ! is_file_arg "${pos[1]}" \
           || usage_error "an app-id must not end in .AppImage: ${pos[1]}"
+        # "status net" and "config reset net" mean the key.
+        [[ "$COMMAND" != add ]] || ! is_status_key "${pos[1]}" \
+          || usage_error "an app-id must not be the name of a status key: ${pos[1]}"
         OPT_ID=${pos[1]}
       fi
       ;;
@@ -373,30 +403,42 @@ parse_args() {
       fi
       if ((n == 1)); then
         set_target "${pos[0]}"
-      elif [[ "$COMMAND" == run ]]; then
-        default_image "an app-id or AppImage file"
       else
-        usage_error "$COMMAND needs an app-id or AppImage file"
+        default_image "an app-id or AppImage file"
       fi
       ;;
     config)
       OPT_CONFIG_VERB=${pos[0]:-}
-      local max
+      # Where the key is: after the app, or in its place if there is none.
+      local max k=2
+      ((n < 2)) || ! is_policy_key "${pos[1]}" || k=1
       case "$OPT_CONFIG_VERB" in
-        set) max=4; ((n >= 4)) || usage_error "config set needs an app-id or AppImage file, a setting and yes or no" ;;
-        reset) max=3; ((n >= 2)) || usage_error "config reset needs an app-id or AppImage file" ;;
+        set)
+          max=4
+          ((n != 4)) || k=2
+          ((n >= k + 2)) || usage_error "config set needs a setting and yes or no, after the app-id or file if you give one"
+          ;;
+        reset)
+          max=3
+          ((n != 3)) || k=2
+          ((n >= 2)) || k=1
+          ;;
         *) usage_error "config needs set or reset, got: '$OPT_CONFIG_VERB'" ;;
       esac
       ((n <= max)) || usage_error "unexpected argument for config $OPT_CONFIG_VERB: ${pos[max]}"
-      set_target "${pos[1]}"
-      if ((n >= 3)); then
-        check_policy_key "${pos[2]}"
-        OPT_CONFIG_KEY=${pos[2]}
+      if ((n > k)); then
+        check_policy_key "${pos[k]}"
+        OPT_CONFIG_KEY=${pos[k]}
       fi
-      if ((n == 4)); then
-        [[ "${pos[3]}" == yes || "${pos[3]}" == no ]] \
-          || usage_error "invalid value: '${pos[3]}'; use yes or no"
-        OPT_CONFIG_VALUE=${pos[3]}
+      if [[ "$OPT_CONFIG_VERB" == set ]]; then
+        OPT_CONFIG_VALUE=${pos[k + 1]}
+        [[ "$OPT_CONFIG_VALUE" == yes || "$OPT_CONFIG_VALUE" == no ]] \
+          || usage_error "invalid value: '$OPT_CONFIG_VALUE'; use yes or no"
+      fi
+      if ((k == 2)); then
+        set_target "${pos[1]}"
+      else
+        default_image "an app-id or AppImage file"
       fi
       ;;
     desktop)
@@ -406,22 +448,27 @@ parse_args() {
       ((n <= 2)) || usage_error "unexpected argument for desktop $OPT_DESKTOP_VERB: ${pos[2]}"
       if ((n == 2)); then
         set_target "${pos[1]}"
-      elif [[ "$OPT_DESKTOP_VERB" == add ]]; then
-        default_image "an app-id or AppImage file"
       else
-        usage_error "desktop remove needs an app-id or AppImage file"
+        default_image "an app-id or AppImage file"
       fi
       ;;
     status)
       ((n <= 2)) || usage_error "unexpected argument for status: ${pos[2]}"
-      if ((n >= 1)); then
+      if ((OPT_ALL)); then
+        ((n == 0)) || usage_error "status --all takes no app or key: ${pos[0]}"
+      elif ((n == 0)); then
+        find_images
+        ((${#IMAGES[@]} != 1)) || default_image "an app-id or AppImage file"
+      elif ((n == 1)) && is_status_key "${pos[0]}"; then
+        OPT_STATUS_KEY=${pos[0]}
+        default_image "an app-id or AppImage file"
+      else
         set_target "${pos[0]}"
-      fi
-      if ((n == 2)); then
-        case "${pos[1]}" in
-          dir|installed|sandbox|rollback|desktop|net|wayland|audio|gpu) OPT_STATUS_KEY=${pos[1]} ;;
-          *) usage_error "unknown status key: ${pos[1]}; use dir, installed, sandbox, rollback, desktop, net, wayland, audio or gpu" ;;
-        esac
+        if ((n == 2)); then
+          is_status_key "${pos[1]}" \
+            || usage_error "unknown status key: ${pos[1]}; use dir, installed, sandbox, rollback, desktop, net, wayland, audio or gpu"
+          OPT_STATUS_KEY=${pos[1]}
+        fi
       fi
       ;;
     list|--add-alias|--remove-alias)
@@ -629,6 +676,10 @@ prompt_yes() {
 resolve_target() {
   ((!OPT_FILE_DEFAULT)) \
     || echo "aim: using ${OPT_FILE@Q}, the only AppImage in the working directory" >&2
+  if ((OPT_UNSANDBOXED && OPT_FILE_DEFAULT)); then
+    prompt_yes "Add ${OPT_FILE@Q} UNSANDBOXED, with full access to your account?" \
+      || die "aborted, nothing changed"
+  fi
   [[ "$COMMAND" != add && "$COMMAND" != update ]] || return 0
   [[ -n "$OPT_FILE" ]] || return 0
 
@@ -653,8 +704,11 @@ resolve_target() {
 
   id=${derived% *} src=${derived##* }
   check_id "$id"
-  [[ -d "$AIM_ROOT/$id" ]] \
-    || die "$id (from $src) is not installed; use aim.sh add, or pass the app-id (see aim.sh list)"
+  if [[ ! -d "$AIM_ROOT/$id" ]]; then
+    [[ "$COMMAND" != status ]] || ((!OPT_FILE_DEFAULT)) \
+      || die "$id (from $src) is not installed; to see all apps, use aim.sh status --all"
+    die "$id (from $src) is not installed; use aim.sh add, or pass the app-id (see aim.sh list)"
+  fi
   OPT_ID=$id
 
   local action=""
