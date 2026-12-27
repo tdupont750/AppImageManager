@@ -1761,12 +1761,13 @@ run_unsandboxed() {
 # The trailing marker tells our line apart from an alias the user wrote.
 ALIAS_RE='^alias aim=.* # aim-alias$'
 
-# Quoted twice: the shell strips one level when it defines the alias and the
-# other when it runs it.
+# Quoted twice: the alias body is parsed again when it runs, so quote the path
+# for that, then wrap the result in single quotes for the definition.
 alias_line() {
   local q
   printf -v q '%q' "$(script_path)"
-  printf 'alias aim=%q # aim-alias\n' "$q"
+  q=${q//\'/\'\\\'\'}   # a literal ' in the path must not end the wrapper
+  printf "alias aim='%s' # aim-alias\n" "$q"
 }
 
 cmd_add_alias() {
