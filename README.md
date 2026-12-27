@@ -17,7 +17,7 @@
 ./aim.sh add ~/Downloads/Editor.AppImage org.example.Editor    # explicit app id
 ./aim.sh run org.example.Editor
 ./aim.sh run org.example.Editor --net -- file.txt   # args after -- go to the app
-./aim.sh update ~/Downloads/Editor-2.0.AppImage       # asks first, --yes to skip
+./aim.sh update ~/Downloads/Editor-2.0.AppImage       # asks first, -y to skip
 ./aim.sh rollback org.example.Editor                 # back to the previous version
 ./aim.sh list
 ./aim.sh remove org.example.Editor                  # keeps app data
@@ -41,7 +41,9 @@ The AppImage controls this metadata, so it could claim another app's id. For tha
 | `--no-audio` | Do not expose the PipeWire and PulseAudio sockets |
 | `--no-gpu` | Do not expose `/dev/dri` and related `/sys` paths |
 | `--clear-cache` | Empty the app's cache before starting |
-| `--dry-run` | Print the `bwrap` command instead of running it |
+| `--dry-run` | Print the `bwrap` command instead of running it; changes nothing on disk |
+
+Options go after the command. Unknown options and extra arguments are errors (exit status 2), and nothing is changed. `-h` or `--help` works after any command.
 
 ## Updating
 

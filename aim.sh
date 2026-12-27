@@ -13,14 +13,31 @@ set -euo pipefail
 AIM_ROOT="${AIM_ROOT:-$HOME/.var/img}"
 SANDBOX_HOME=/home/sandbox
 
+# Set by parse_args and read by the cmd_* functions. Nothing else assigns them.
+COMMAND=""
+OPT_ID=""            # explicit app-id, already checked; empty = derive it (add, update)
+OPT_FILE=""          # add, update
+OPT_YES=0            # update
+OPT_PURGE=0          # remove
+OPT_NET=0            # run, as are all of the following
+OPT_WAYLAND=1
+OPT_AUDIO=1
+OPT_GPU=1
+OPT_CLEAR_CACHE=0
+OPT_DRY_RUN=0
+APP_ARGS=()          # everything after --
+
+SANDBOX_ARGS=()      # bwrap arguments, set by build_sandbox_args
+
 die()  { echo "aim: $*" >&2; exit 1; }
 warn() { echo "aim: warning: $*" >&2; }
+usage_error() { echo "aim: $* (see: aim.sh --help)" >&2; exit 2; }
 
 usage() {
   cat <<'EOF'
 Usage:
   aim.sh add <file.AppImage> [app-id]
-  aim.sh update <file.AppImage> [app-id] [--yes]
+  aim.sh update <file.AppImage> [app-id] [-y|--yes]
   aim.sh rollback <app-id>
   aim.sh run <app-id> [--net] [--no-wayland] [--no-audio] [--no-gpu]
                       [--clear-cache] [--dry-run] [-- app args...]
@@ -36,6 +53,66 @@ EOF
 check_id() {
   [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "invalid app-id: '${1:-}'"
   [[ "$1" != *..* ]] || die "invalid app-id: '$1'"
+}
+
+# Parse and validate the whole command line before any command runs, so that a
+# typo can never take effect halfway.
+parse_args() {
+  COMMAND=${1:-help}
+  shift || true
+  case "$COMMAND" in
+    add|update|rollback|run|list|remove) ;;
+    -h|--help|help) COMMAND=help; return 0 ;;
+    *) echo "aim: unknown command: $COMMAND" >&2; usage >&2; exit 2 ;;
+  esac
+
+  local -a pos=()
+  while (($#)); do
+    case "$1" in
+      -h|--help) COMMAND=help; return 0 ;;
+      -*) ;;
+      *) pos+=("$1"); shift; continue ;;
+    esac
+    case "$COMMAND $1" in
+      "update -y"|"update --yes") OPT_YES=1 ;;
+      "remove --purge-data") OPT_PURGE=1 ;;
+      "run --net") OPT_NET=1 ;;
+      "run --no-wayland") OPT_WAYLAND=0 ;;
+      "run --no-audio") OPT_AUDIO=0 ;;
+      "run --no-gpu") OPT_GPU=0 ;;
+      "run --clear-cache") OPT_CLEAR_CACHE=1 ;;
+      "run --dry-run") OPT_DRY_RUN=1 ;;
+      "run --") shift; APP_ARGS=("$@"); break ;;
+      *) usage_error "unknown option for $COMMAND: $1" ;;
+    esac
+    shift
+  done
+
+  local n=${#pos[@]}
+  case "$COMMAND" in
+    add|update)
+      ((n >= 1)) || usage_error "$COMMAND needs an AppImage file"
+      ((n <= 2)) || usage_error "unexpected argument for $COMMAND: ${pos[2]}"
+      OPT_FILE=${pos[0]}
+      # An empty id is an error, not a request to derive one.
+      if ((n == 2)); then
+        check_id "${pos[1]}"
+        OPT_ID=${pos[1]}
+      fi
+      ;;
+    rollback|run|remove)
+      ((n >= 1)) || usage_error "$COMMAND needs an app-id"
+      if ((n > 1)); then
+        [[ "$COMMAND" != run ]] || usage_error "unexpected argument: ${pos[1]}; app arguments go after --"
+        usage_error "unexpected argument for $COMMAND: ${pos[1]}"
+      fi
+      check_id "${pos[0]}"
+      OPT_ID=${pos[0]}
+      ;;
+    list)
+      ((n == 0)) || usage_error "unexpected argument for list: ${pos[0]}"
+      ;;
+  esac
 }
 
 # Read an unsigned little-endian integer of $2 bytes at offset $1 of file $3.
@@ -137,19 +214,18 @@ extract_image() {
 }
 
 cmd_add() {
-  local file=${1:-} id="" src="" dir=""
+  local file=$OPT_FILE id=$OPT_ID src="" dir=""
   [[ -f "$file" ]] || die "no such file: $file"
-  if (($# >= 2)); then
-    id=$2
-    check_id "$id"
+  if [[ -n "$id" ]]; then
     dir="$AIM_ROOT/$id"
     [[ ! -e "$dir/app" ]] || die "$id already added (to replace it: aim.sh update FILE $id)"
   fi
 
-  local tmp
+  local tmp qtmp
   tmp=$(mktemp -d)
+  printf -v qtmp '%q' "$tmp"
   # shellcheck disable=SC2064
-  trap "rm -rf '$tmp'" EXIT
+  trap "rm -rf -- $qtmp" EXIT
 
   extract_image "$file" "$tmp"
 
@@ -174,28 +250,14 @@ cmd_add() {
 }
 
 cmd_update() {
-  local yes=0
-  local -a pos=()
-  while (($#)); do
-    case "$1" in
-      --yes) yes=1 ;;
-      -*) die "unknown option: $1" ;;
-      *) pos+=("$1") ;;
-    esac
-    shift
-  done
-  ((${#pos[@]} >= 1 && ${#pos[@]} <= 2)) || die "usage: aim.sh update <file.AppImage> [app-id] [--yes]"
-  local file=${pos[0]} id="" src="given" dir
+  local file=$OPT_FILE id=$OPT_ID src="given" dir
   [[ -f "$file" ]] || die "no such file: $file"
-  if ((${#pos[@]} == 2)); then
-    id=${pos[1]}
-    check_id "$id"
-  fi
 
-  local tmp
+  local tmp qtmp
   tmp=$(mktemp -d)
+  printf -v qtmp '%q' "$tmp"
   # shellcheck disable=SC2064
-  trap "rm -rf '$tmp'" EXIT
+  trap "rm -rf -- $qtmp" EXIT
   extract_image "$file" "$tmp"
 
   local new_ident old_ident
@@ -227,7 +289,7 @@ cmd_update() {
     warn "this may be a DIFFERENT app: installed is $old_ident, new file is $new_ident"
   fi
 
-  if ((!yes)); then
+  if ((!OPT_YES)); then
     local ans=""
     echo "Update $id ($src) from $file."
     read -r -p "The new version gets access to the app's existing data. Continue? [y/N] " ans || true
@@ -247,8 +309,7 @@ cmd_update() {
 
 # Swap binaries with the previous version. Config and data are not touched.
 cmd_rollback() {
-  local id=${1:-}
-  check_id "$id"
+  local id=$OPT_ID
   local dir="$AIM_ROOT/$id"
   [[ -d "$dir/app.old" ]] || die "$id has no previous version"
   rm -rf -- "$dir/app.new"
@@ -274,13 +335,10 @@ cmd_list() {
 }
 
 cmd_remove() {
-  local id=${1:-} purge=0
-  check_id "$id"
-  shift
-  [[ "${1:-}" == --purge-data ]] && purge=1
+  local id=$OPT_ID
   local dir="$AIM_ROOT/$id"
   [[ -d "$dir" ]] || die "unknown app: $id"
-  if ((purge)); then
+  if ((OPT_PURGE)); then
     read -r -p "Delete ALL data for $id in $dir? Type the app-id to confirm: " ans
     [[ "$ans" == "$id" ]] || die "aborted"
     rm -rf -- "$dir"
@@ -291,35 +349,12 @@ cmd_remove() {
   fi
 }
 
-cmd_run() {
-  local id=${1:-} net=0 wayland=1 audio=1 gpu=1 clear=0 dry=0
-  check_id "$id"
-  shift
-  while (($#)); do
-    case "$1" in
-      --net) net=1 ;;
-      --no-wayland) wayland=0 ;;
-      --no-audio) audio=0 ;;
-      --no-gpu) gpu=0 ;;
-      --clear-cache) clear=1 ;;
-      --dry-run) dry=1 ;;
-      --) shift; break ;;
-      *) die "unknown option: $1" ;;
-    esac
-    shift
-  done
-
-  local dir="$AIM_ROOT/$id" uid host_rt
+# Set SANDBOX_ARGS for the app in $1, from the OPT_* policy options.
+# Must not write to disk: --dry-run depends on it.
+build_sandbox_args() {
+  local dir=$1 uid host_rt
   uid=$(id -u)
-  [[ -x "$dir/app/AppRun" ]] || die "$id is not installed (aim.sh add)"
-  ((dry)) || command -v bwrap >/dev/null 2>&1 || die "bwrap not found"
   host_rt="${XDG_RUNTIME_DIR:-/run/user/$uid}"
-
-  # Temporary dirs start empty and are wiped on exit.
-  wipe_tmp() { rm -rf "$dir/runtime" "$dir/tmp"; }
-  wipe_tmp
-  mkdir -p "$dir"/{config,data,cache,state,runtime,tmp}
-  ((clear)) && { rm -rf "$dir/cache"; mkdir -p "$dir/cache"; }
 
   local rt="/run/user/$uid"
   local -a args=(
@@ -369,12 +404,12 @@ cmd_run() {
   [[ -e /etc/ssl/certs ]] && [[ -d /etc/ca-certificates ]] \
     && args+=(--ro-bind /etc/ca-certificates /etc/ca-certificates)
 
-  if ((net)); then
+  if ((OPT_NET)); then
     args+=(--share-net)
     [[ -e /etc/resolv.conf ]] && args+=(--ro-bind /etc/resolv.conf /etc/resolv.conf)
   fi
 
-  if ((wayland)); then
+  if ((OPT_WAYLAND)); then
     local wd="${WAYLAND_DISPLAY:-wayland-0}"
     if [[ -S "$host_rt/$wd" ]]; then
       args+=(--ro-bind "$host_rt/$wd" "$rt/$wd" --setenv WAYLAND_DISPLAY "$wd")
@@ -383,7 +418,7 @@ cmd_run() {
     fi
   fi
 
-  if ((audio)); then
+  if ((OPT_AUDIO)); then
     local found=0
     if [[ -S "$host_rt/pipewire-0" ]]; then
       args+=(--ro-bind "$host_rt/pipewire-0" "$rt/pipewire-0"); found=1
@@ -395,7 +430,7 @@ cmd_run() {
     ((found)) || warn "no PipeWire/Pulse socket found in $host_rt"
   fi
 
-  if ((gpu)); then
+  if ((OPT_GPU)); then
     if [[ -d /dev/dri ]]; then
       args+=(--dev-bind /dev/dri /dev/dri)
       [[ -d /sys/dev/char ]] && args+=(--ro-bind /sys/dev/char /sys/dev/char)
@@ -405,37 +440,50 @@ cmd_run() {
     fi
   fi
 
-  args+=(--chdir "$SANDBOX_HOME" /app/AppRun "$@")
+  SANDBOX_ARGS=("${args[@]}" --chdir "$SANDBOX_HOME" /app/AppRun "${APP_ARGS[@]}")
+}
 
-  if ((dry)); then
+cmd_run() {
+  local id=$OPT_ID
+  local dir="$AIM_ROOT/$id"
+  [[ -x "$dir/app/AppRun" ]] || die "$id is not installed (aim.sh add)"
+
+  if ((OPT_DRY_RUN)); then
+    build_sandbox_args "$dir"
     printf 'bwrap'
-    printf ' %q' "${args[@]}"
+    printf ' %q' "${SANDBOX_ARGS[@]}"
     printf '\n'
-    wipe_tmp
     return 0
   fi
+  command -v bwrap >/dev/null 2>&1 || die "bwrap not found"
 
   # Expand the path now: $dir is local and gone by the time EXIT fires.
   local qdir
   printf -v qdir '%q' "$dir"
   # shellcheck disable=SC2064
   trap "rm -rf -- $qdir/runtime $qdir/tmp" EXIT
+
+  # Temporary dirs start empty and are wiped on exit.
+  rm -rf -- "$dir/runtime" "$dir/tmp"
+  ((!OPT_CLEAR_CACHE)) || rm -rf -- "$dir/cache"
+  mkdir -p "$dir"/{config,data,cache,state,runtime,tmp}
+
+  build_sandbox_args "$dir"
   # No exec: the trap must run after the app exits.
-  bwrap "${args[@]}"
+  bwrap "${SANDBOX_ARGS[@]}"
 }
 
 main() {
-  local cmd=${1:-}
-  shift || true
-  case "$cmd" in
-    add) cmd_add "$@" ;;
-    update) cmd_update "$@" ;;
-    rollback) cmd_rollback "$@" ;;
-    run) cmd_run "$@" ;;
+  parse_args "$@"
+  case "$COMMAND" in
+    add) cmd_add ;;
+    update) cmd_update ;;
+    rollback) cmd_rollback ;;
+    run) cmd_run ;;
     list) cmd_list ;;
-    remove) cmd_remove "$@" ;;
-    -h|--help|help|"") usage ;;
-    *) usage >&2; exit 2 ;;
+    remove) cmd_remove ;;
+    help) usage ;;
+    *) die "unhandled command: $COMMAND (internal bug)" ;;
   esac
 }
 

@@ -31,6 +31,12 @@ Do not weaken these without asking:
 - Do not add steps that execute an AppImage on the host. The `--appimage-extract` fallback in `cmd_add` is the only exception, and it must warn.
 - Never touch `~/.var/app` (Flatpak).
 
+## Conventions
+
+- `parse_args` validates the whole command line before any side effect and sets the `COMMAND`/`OPT_*` globals; `cmd_*` functions only read them. Reject unknown options and extra arguments, never ignore them.
+- Usage errors exit 2 (`usage_error`), everything else exits 1 (`die`).
+- `list` and `run --dry-run` never write to disk. `build_sandbox_args` must not either.
+
 ## Gotchas
 
 - EXIT traps fire after functions return, so they must not reference `local` variables (`set -u` aborts the trap). Expand and quote values when setting the trap.
