@@ -1,12 +1,8 @@
-# aim: App Image Manager
+# AppImage Manager
 
-Run AppImages in a sandbox, without thinking about it.
+AppImage Manager (or `aim` for millennials) is a way to manage AppImages by "installing" them into a flatpak-like folder structure, create Application Launcher entries, and **run AppImages in a sandbox** using `bwrap`.
 
-`aim.sh` unpacks an AppImage and runs it under [bubblewrap](https://github.com/containers/bubblewrap). Each app gets its own persistent storage, no access to your home directory, and no network unless you allow it. Apps you trust can also be added unsandboxed.
-
-![App Image Manager](images/AppImageManager_small.png)
-
-> **Status: early.** Tested only with a synthetic AppImage in a container, not with real apps, Wayland, audio or GPU. Do not rely on it for isolation until you have verified it on your system.
+![AppImage Manager](images/AppImageManager_small.png)
 
 ## Why use aim?
 
