@@ -27,7 +27,7 @@ Do not weaken these without asking:
 - `--share-net` only with `--net`.
 - `/app` stays read-only, and the environment stays `--clearenv` plus an explicit list.
 - Call `check_id` before building any path from an app id; those paths reach `rm -rf`.
-- Ids derived from an AppImage are attacker-controlled. They must never attach to an existing `$AIM_ROOT/<id>`; only an explicit id may reuse data.
+- Ids derived from an AppImage are attacker-controlled. Only an explicit id, or an `update` the user confirmed (prompt or `--yes`), may attach an image to existing data.
 - Do not add steps that execute an AppImage on the host. The `--appimage-extract` fallback in `cmd_add` is the only exception, and it must warn.
 - Never touch `~/.var/app` (Flatpak).
 
@@ -36,4 +36,5 @@ Do not weaken these without asking:
 - EXIT traps fire after functions return, so they must not reference `local` variables (`set -u` aborts the trap). Expand and quote values when setting the trap.
 - `bwrap` applies mounts in argument order: mount a parent before its children.
 - Do not `exec bwrap`: the cleanup trap would never run.
+- `update` and `rollback` swap `app`, `app.new` and `app.old` by rename. Keep every intermediate state recoverable by `rollback`.
 - `TEMP/` is gitignored local notes. Tracked files must not refer to it as if it were in the repo.

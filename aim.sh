@@ -2,7 +2,7 @@
 # aim.sh - AppImageMan: run untrusted AppImages in a bubblewrap sandbox.
 # See README.md for usage and the sandbox policy.
 #
-# Storage: ~/.var/img/<id>/{app,config,data,cache,state,runtime,tmp}
+# Storage: ~/.var/img/<id>/{app,app.old,config,data,cache,state,runtime,tmp}
 # (~/.var/app is reserved for Flatpak.)
 #
 # Future work: separate unprivileged Linux account, seccomp, landlock,
@@ -20,13 +20,15 @@ usage() {
   cat <<'EOF'
 Usage:
   aim.sh add <file.AppImage> [app-id]
+  aim.sh update <file.AppImage> [app-id] [--yes]
+  aim.sh rollback <app-id>
   aim.sh run <app-id> [--net] [--no-wayland] [--no-audio] [--no-gpu]
                       [--clear-cache] [--dry-run] [-- app args...]
   aim.sh list
   aim.sh remove <app-id> [--purge-data]
 
 app-id: reverse-DNS style, e.g. com.example.App
-If add is given no app-id, it is taken from the AppImage's metadata.
+If add or update is given no app-id, it is taken from the AppImage's metadata.
 Network is disabled unless --net is given.
 EOF
 }
@@ -78,7 +80,7 @@ local_id() {
 
 # Print "<id> <source>" for the extracted image $1 of AppImage file $2.
 # The image is untrusted: the caller must still validate the id and must not
-# let it select an existing app's data.
+# let it select an existing app's data without the user confirming.
 derive_id() {
   local root=$1 file=$2 f id text
   local re='<id( [^>]*)?>[[:space:]]*([^<[:space:]]+)[[:space:]]*</id>'
@@ -113,21 +115,9 @@ derive_id() {
   echo "$id file-name"
 }
 
-cmd_add() {
-  local file=${1:-} id="" src="" dir=""
-  [[ -f "$file" ]] || die "no such file: $file"
-  if (($# >= 2)); then
-    id=$2
-    check_id "$id"
-    dir="$AIM_ROOT/$id"
-    [[ ! -e "$dir/app" ]] || die "$id already added (run: aim.sh remove $id)"
-  fi
-
-  local tmp
-  tmp=$(mktemp -d)
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmp'" EXIT
-
+# Extract AppImage $1 to $2/squashfs-root and check it.
+extract_image() {
+  local file=$1 tmp=$2
   local off=""
   if command -v unsquashfs >/dev/null 2>&1 && off=$(appimage_offset "$file"); then
     unsquashfs -q -f -o "$off" -d "$tmp/squashfs-root" "$file" >/dev/null \
@@ -140,7 +130,28 @@ cmd_add() {
     (cd "$tmp" && "$copy" --appimage-extract >/dev/null) || die "extraction failed"
   fi
 
+  # Images may contain read-only directories, which could not be moved or deleted.
+  [[ -d "$tmp/squashfs-root" ]] || die "extraction produced no files"
+  chmod -R u+rwX,go-w "$tmp/squashfs-root"
   [[ -x "$tmp/squashfs-root/AppRun" ]] || die "extracted image has no executable AppRun"
+}
+
+cmd_add() {
+  local file=${1:-} id="" src="" dir=""
+  [[ -f "$file" ]] || die "no such file: $file"
+  if (($# >= 2)); then
+    id=$2
+    check_id "$id"
+    dir="$AIM_ROOT/$id"
+    [[ ! -e "$dir/app" ]] || die "$id already added (to replace it: aim.sh update FILE $id)"
+  fi
+
+  local tmp
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" EXIT
+
+  extract_image "$file" "$tmp"
 
   if [[ -z "$id" ]]; then
     local derived
@@ -151,7 +162,7 @@ cmd_add() {
     dir="$AIM_ROOT/$id"
     # The image picks this id, so it must not gain another app's data.
     [[ ! -e "$dir/app" ]] \
-      || die "$id (from $src) is already added; remove it first or pass a different app-id"
+      || die "$id (from $src) is already added; use aim.sh update, or pass a different app-id"
     [[ ! -e "$dir" && ! -L "$dir" ]] \
       || die "$id (from $src) has existing data in $dir; to let this AppImage use it, pass the app-id explicitly"
     echo "using app-id $id (from $src)"
@@ -159,8 +170,98 @@ cmd_add() {
 
   mkdir -p "$dir"/{config,data,cache,state,runtime,tmp}
   mv "$tmp/squashfs-root" "$dir/app"
-  chmod -R go-w "$dir/app"
   echo "added $id -> $dir/app"
+}
+
+cmd_update() {
+  local yes=0
+  local -a pos=()
+  while (($#)); do
+    case "$1" in
+      --yes) yes=1 ;;
+      -*) die "unknown option: $1" ;;
+      *) pos+=("$1") ;;
+    esac
+    shift
+  done
+  ((${#pos[@]} >= 1 && ${#pos[@]} <= 2)) || die "usage: aim.sh update <file.AppImage> [app-id] [--yes]"
+  local file=${pos[0]} id="" src="given" dir
+  [[ -f "$file" ]] || die "no such file: $file"
+  if ((${#pos[@]} == 2)); then
+    id=${pos[1]}
+    check_id "$id"
+  fi
+
+  local tmp
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" EXIT
+  extract_image "$file" "$tmp"
+
+  local new_ident old_ident
+  new_ident=$(derive_id "$tmp/squashfs-root" "$file") || new_ident=""
+  if [[ -z "$id" ]]; then
+    [[ -n "$new_ident" ]] || die "cannot determine an app-id, please pass one"
+    id=${new_ident% *} src="from ${new_ident##* }"
+    check_id "$id"
+  fi
+  dir="$AIM_ROOT/$id"
+  if [[ ! -e "$dir/app" ]]; then
+    [[ ! -e "$dir/app.old" ]] || die "$id has an interrupted update; run: aim.sh rollback $id"
+    die "$id ($src) is not installed; use aim.sh add, or pass the app-id (see aim.sh list)"
+  fi
+
+  # Updating to the same version would replace the rollback copy with a duplicate.
+  if diff -rq --no-dereference "$dir/app" "$tmp/squashfs-root" >/dev/null 2>&1; then
+    echo "$id is already this version, nothing changed"
+    return 0
+  fi
+
+  # Compare what both images say they are. A file name proves nothing.
+  [[ "$new_ident" != *" file-name" ]] || new_ident=""
+  old_ident=$(derive_id "$dir/app" "") || old_ident=""
+  new_ident=${new_ident% *} old_ident=${old_ident% *}
+  if [[ -z "$new_ident" || -z "$old_ident" ]]; then
+    warn "cannot check that this is the same app: no id in the metadata"
+  elif [[ "$new_ident" != "$old_ident" ]]; then
+    warn "this may be a DIFFERENT app: installed is $old_ident, new file is $new_ident"
+  fi
+
+  if ((!yes)); then
+    local ans=""
+    echo "Update $id ($src) from $file."
+    read -r -p "The new version gets access to the app's existing data. Continue? [y/N] " ans || true
+    [[ "$ans" == [yY] || "$ans" == [yY][eE][sS] ]] || die "aborted, nothing changed"
+  fi
+
+  # Stage on the same filesystem, so that the swap itself is only renames.
+  rm -rf -- "$dir/app.new"
+  mv -- "$tmp/squashfs-root" "$dir/app.new" \
+    || { rm -rf -- "$dir/app.new"; die "could not store the new version, nothing changed"; }
+  rm -rf -- "$dir/app.old"
+  mv -T -- "$dir/app" "$dir/app.old"
+  mv -T -- "$dir/app.new" "$dir/app" \
+    || { mv -T -- "$dir/app.old" "$dir/app"; die "update failed, previous version restored"; }
+  echo "updated $id (undo with: aim.sh rollback $id)"
+}
+
+# Swap binaries with the previous version. Config and data are not touched.
+cmd_rollback() {
+  local id=${1:-}
+  check_id "$id"
+  local dir="$AIM_ROOT/$id"
+  [[ -d "$dir/app.old" ]] || die "$id has no previous version"
+  rm -rf -- "$dir/app.new"
+  if [[ -e "$dir/app" ]]; then
+    mv -T -- "$dir/app" "$dir/app.new"
+    mv -T -- "$dir/app.old" "$dir/app" \
+      || { mv -T -- "$dir/app.new" "$dir/app"; die "rollback failed, nothing changed"; }
+    mv -T -- "$dir/app.new" "$dir/app.old"
+    echo "rolled back $id (run rollback again to undo); config and data were not changed"
+  else
+    mv -T -- "$dir/app.old" "$dir/app"
+    echo "restored $id after an interrupted update"
+  fi
 }
 
 cmd_list() {
@@ -185,7 +286,7 @@ cmd_remove() {
     rm -rf -- "$dir"
     echo "purged $id"
   else
-    rm -rf -- "$dir/app"
+    rm -rf -- "$dir/app" "$dir/app.old" "$dir/app.new"
     echo "removed binaries of $id (data kept in $dir; use --purge-data to delete)"
   fi
 }
@@ -328,6 +429,8 @@ main() {
   shift || true
   case "$cmd" in
     add) cmd_add "$@" ;;
+    update) cmd_update "$@" ;;
+    rollback) cmd_rollback "$@" ;;
     run) cmd_run "$@" ;;
     list) cmd_list ;;
     remove) cmd_remove "$@" ;;

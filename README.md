@@ -17,18 +17,20 @@
 ./aim.sh add ~/Downloads/Editor.AppImage org.example.Editor    # explicit app id
 ./aim.sh run org.example.Editor
 ./aim.sh run org.example.Editor --net -- file.txt   # args after -- go to the app
+./aim.sh update ~/Downloads/Editor-2.0.AppImage       # asks first, --yes to skip
+./aim.sh rollback org.example.Editor                 # back to the previous version
 ./aim.sh list
 ./aim.sh remove org.example.Editor                  # keeps app data
 ./aim.sh remove org.example.Editor --purge-data     # deletes everything, asks first
 ```
 
-App ids are reverse-DNS style; letters, digits, `.`, `_` and `-` are allowed. If you omit the id, `add` prints the one it picks, using the first of these that works:
+App ids are reverse-DNS style; letters, digits, `.`, `_` and `-` are allowed. If you omit the id, `add` and `update` show the one they pick, using the first of these that works:
 
 1. The AppStream `<id>` in the image's metainfo
 2. The name of its `.desktop` file, as `local.<name>` if it is not reverse-DNS
 3. The AppImage file name without version and architecture, as `local.<name>`
 
-The AppImage controls this metadata, so it could claim another app's id. For that reason `add` refuses a derived id that already has data; pass the id explicitly to reuse the data.
+The AppImage controls this metadata, so it could claim another app's id. For that reason `add` refuses a derived id that already has data; pass the id explicitly to reuse the data. `update` asks for confirmation instead.
 
 `run` options:
 
@@ -41,7 +43,13 @@ The AppImage controls this metadata, so it could claim another app's id. For tha
 | `--clear-cache` | Empty the app's cache before starting |
 | `--dry-run` | Print the `bwrap` command instead of running it |
 
-To update an app, `remove` it (without `--purge-data`) and `add` the new file with the same id given explicitly.
+## Updating
+
+`update` extracts and checks the new file first, so a broken download leaves the installed version alone. It keeps config and data, and keeps one previous version for `rollback`. A running app stays on its version until you restart it. Updating to the version already installed does nothing. Do not update twice while it is running: the second update deletes the version in use.
+
+- If you added the app under an id of your own, pass that id to `update` too (see `list`).
+- `update` warns if the two versions' metadata name different apps. This catches mistakes, not attacks: metadata can be faked. Only update from a source you trust as much as the original.
+- `rollback` swaps the two versions, so running it again undoes it. It does **not** restore config or data: if the new version converted them, the old one may not be able to read them. Copy the app's storage directory first if that matters.
 
 ## Storage
 
@@ -50,6 +58,7 @@ Everything for an app lives in `~/.var/img/<app-id>/`. Set `AIM_ROOT` to use a d
 | Directory | In the sandbox | Lifetime |
 |---|---|---|
 | `app` | `/app` (read-only) | Until `remove` |
+| `app.old` | Not mounted (previous version, for `rollback`) | Until the next `update` or `remove` |
 | `config` | `~/.config` | Persistent |
 | `data` | `~/.local/share` | Persistent |
 | `state` | `~/.local/state` | Persistent |
