@@ -746,8 +746,9 @@ prompt_yes() {
 # Like prompt_yes, but --yes does not skip it.
 prompt_always() {
   local ans=""
-  read -r -p "$1 [y/N] " ans || true
-  [[ "$ans" == [yY] || "$ans" == [yY][eE][sS] ]]
+  read -r -n 1 -p "$1 [y/N] " ans || true
+  [[ ! -t 0 ]] || echo   # -n 1 leaves the cursor on the prompt line
+  [[ "$ans" == [yY] ]]
 }
 
 # ── Selecting an app by id or file ───────────────────────────────────────────
