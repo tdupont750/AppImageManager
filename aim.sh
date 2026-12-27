@@ -724,7 +724,7 @@ status_all() {
   if command -v unsquashfs >/dev/null 2>&1; then
     status_line unsquashfs yes
   else
-    status_line unsquashfs "no (add and update would run AppImages UNSANDBOXED to extract them)"
+    status_line unsquashfs "no (required by add, update and menu entries of unsandboxed apps)"
   fi
   echo
   echo "apps:"
