@@ -99,8 +99,6 @@ you can also give:
   - an AppImage file: it only selects the installed app with its id
   - a part of an id, ignoring case: first the whole id, then its start, then
     any part. It must match exactly one app.
-rollback, remove app-only and config ask first unless the id was given in full.
-remove data-only and remove purge need the full id and have you type it.
 
 examples:
   aim.sh add bwrap Editor.AppImage
