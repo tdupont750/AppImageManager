@@ -2,7 +2,7 @@
 # aim.sh - AppImageMan: run untrusted AppImages in a bubblewrap sandbox.
 # See README.md for usage and the sandbox policy.
 #
-# Storage: ~/.var/img/<id>/{app,app.old,policy,config,data,cache,state,runtime,tmp}
+# Storage: ~/.var/img/<id>/{app,app.old,policy,icon.png,config,data,cache,state,runtime,tmp}
 # (~/.var/app is reserved for Flatpak.)
 #
 # Future work: separate unprivileged Linux account, seccomp, landlock,
@@ -25,9 +25,11 @@ OPT_STATUS_KEY=""    # status; empty = the full table
 OPT_CONFIG_VERB=""   # config: set or reset
 OPT_CONFIG_KEY=""    # config; empty = every key (reset only)
 OPT_CONFIG_VALUE=""  # config set
+OPT_DESKTOP_VERB=""  # desktop: add or remove
 declare -A OPT_POLICY=()  # run; only the keys given as flags
 OPT_CLEAR_CACHE=0    # run
 OPT_DRY_RUN=0        # run
+OPT_GUI_ERRORS=0     # run
 APP_ARGS=()          # run; everything after --
 
 # Sandbox settings, each yes or no.
@@ -40,7 +42,16 @@ SANDBOX_ARGS=()      # bwrap arguments, set by build_sandbox_args
 
 # ── Messages ─────────────────────────────────────────────────────────────────
 
-die()  { echo "aim: $*" >&2; exit 1; }
+die() {
+  echo "aim: $*" >&2
+  ((!OPT_GUI_ERRORS)) || gui_error "$*"
+  exit 1
+}
+# Nobody sees stderr when an app is started from the menu.
+gui_error() {
+  kdialog --title aim --error "$1" >/dev/null 2>&1 \
+    || notify-send -- aim "$1" >/dev/null 2>&1 || true
+}
 warn() { echo "aim: warning: $*" >&2; }
 usage_error() { echo "aim: $* (see: aim.sh --help)" >&2; exit 2; }
 
@@ -58,7 +69,8 @@ apps:
   list                               List installed apps
   status [<app-id> [<key>]]          Show the setup, or one app and its settings
                                      With a key, print only its value: dir,
-                                     installed, rollback, or a setting (below)
+                                     installed, rollback, desktop, or a
+                                     setting (below)
 
 sandbox:
   run <app-id> [-- <app args>...]    Run an app in the sandbox
@@ -68,11 +80,16 @@ sandbox:
     --gpu, --no-gpu                  GPU devices (default: yes)
     --clear-cache                    Empty the app's cache first
     --dry-run                        Print the bwrap command, change nothing
+    --gui-errors                     Also show aim's own errors in a dialog
   config set <app-id> <key> <yes|no>
                                      Save a setting for all later runs
   config reset <app-id> [<key>]      Forget one saved setting, or all of them
                                      Keys: net, wayland, audio, gpu. A run
                                      option overrides the saved setting.
+
+application menu:
+  desktop add <app-id>               Add an app to the menu, or refresh its entry
+  desktop remove <app-id>            Remove it from the menu
 
 shell alias (~/.bashrc and ~/.zshrc, asks for each; -y or --yes to skip):
   --add-alias                        Add the alias "aim" for this script
@@ -105,7 +122,7 @@ parse_args() {
   COMMAND=${1:-help}
   shift || true
   case "$COMMAND" in
-    add|update|rollback|run|config|list|status|remove) ;;
+    add|update|rollback|run|config|desktop|list|status|remove) ;;
     --add-alias|--remove-alias) ;;
     -h|--help|help) COMMAND=help; return 0 ;;
     *) echo "aim: unknown command: $COMMAND" >&2; usage >&2; exit 2 ;;
@@ -129,6 +146,7 @@ parse_args() {
         OPT_POLICY[${1#--no-}]=no ;;
       "run --clear-cache") OPT_CLEAR_CACHE=1 ;;
       "run --dry-run") OPT_DRY_RUN=1 ;;
+      "run --gui-errors") OPT_GUI_ERRORS=1 ;;
       "run --") shift; APP_ARGS=("$@"); break ;;
       *) usage_error "unknown option for $COMMAND: $1" ;;
     esac
@@ -177,6 +195,15 @@ parse_args() {
         OPT_CONFIG_VALUE=${pos[3]}
       fi
       ;;
+    desktop)
+      OPT_DESKTOP_VERB=${pos[0]:-}
+      [[ "$OPT_DESKTOP_VERB" == add || "$OPT_DESKTOP_VERB" == remove ]] \
+        || usage_error "desktop needs add or remove, got: '$OPT_DESKTOP_VERB'"
+      ((n >= 2)) || usage_error "desktop $OPT_DESKTOP_VERB needs an app-id"
+      ((n <= 2)) || usage_error "unexpected argument for desktop $OPT_DESKTOP_VERB: ${pos[2]}"
+      check_id "${pos[1]}"
+      OPT_ID=${pos[1]}
+      ;;
     status)
       ((n <= 2)) || usage_error "unexpected argument for status: ${pos[2]}"
       if ((n >= 1)); then
@@ -185,8 +212,8 @@ parse_args() {
       fi
       if ((n == 2)); then
         case "${pos[1]}" in
-          dir|installed|rollback|net|wayland|audio|gpu) OPT_STATUS_KEY=${pos[1]} ;;
-          *) usage_error "unknown status key: ${pos[1]}; use dir, installed, rollback, net, wayland, audio or gpu" ;;
+          dir|installed|rollback|desktop|net|wayland|audio|gpu) OPT_STATUS_KEY=${pos[1]} ;;
+          *) usage_error "unknown status key: ${pos[1]}; use dir, installed, rollback, desktop, net, wayland, audio or gpu" ;;
         esac
       fi
       ;;
@@ -408,6 +435,7 @@ cmd_update() {
   mv -T -- "$dir/app.new" "$dir/app" \
     || { mv -T -- "$dir/app.old" "$dir/app"; die "update failed, previous version restored"; }
   echo "updated $id (undo with: aim.sh rollback $id)"
+  refresh_desktop_entry "$id"
 }
 
 # ── Command: rollback ────────────────────────────────────────────────────────
@@ -428,6 +456,7 @@ cmd_rollback() {
     mv -T -- "$dir/app.old" "$dir/app"
     echo "restored $id after an interrupted update"
   fi
+  refresh_desktop_entry "$id"
 }
 
 # ── Command: list ────────────────────────────────────────────────────────────
@@ -462,6 +491,7 @@ status_value() {
     dir) echo "$dir"; return 0 ;;
     installed) [[ ! -x "$dir/app/AppRun" ]] || on=1 ;;
     rollback) [[ ! -d "$dir/app.old" ]] || on=1 ;;
+    desktop) ! owns_desktop_entry "$OPT_ID" || on=1 ;;
     *)
       [[ "${POLICY[$2]}" != invalid ]] || die "$(invalid_setting "$dir" "$2")"
       echo "${POLICY[$2]}"
@@ -486,6 +516,7 @@ status_app() {
   esac
   status_line installed "$(status_value "$dir" installed)$note"
   status_line rollback "$(status_value "$dir" rollback)"
+  status_line desktop "$(status_value "$dir" desktop)"
   echo
   echo "sandbox settings:"
   for key in "${POLICY_KEYS[@]}"; do
@@ -549,6 +580,7 @@ cmd_remove() {
     local ans=""
     read -r -p "Delete ALL data for $id in $dir? Type the app-id to confirm: " ans || true
     [[ "$ans" == "$id" ]] || die "aborted"
+    delete_desktop_entry "$id"
     rm -rf -- "$dir"
     echo "purged $id"
   else
@@ -561,6 +593,7 @@ cmd_remove() {
       rm -rf -- "$dir/policy/net"
       echo "forgot saved setting net=${net:-invalid}"
     fi
+    delete_desktop_entry "$id"
     rm -rf -- "$dir/app" "$dir/app.old" "$dir/app.new"
     echo "removed binaries of $id (data kept in $dir; use --purge-data to delete)"
     saved=$(saved_settings "$dir")
@@ -773,6 +806,178 @@ cmd_config() {
   fi
 }
 
+# ── Command: desktop ─────────────────────────────────────────────────────────
+
+# Entries are generated, never copied from the image: the host runs whatever
+# they contain, outside the sandbox. What does come from the image (name, window
+# class, icon) is untrusted and gets checked here.
+
+script_path() { realpath -- "${BASH_SOURCE[0]}"; }
+
+# The prefix keeps an image that claims, say, org.kde.dolphin from replacing the
+# menu entry of the real one.
+desktop_file() {
+  local base=${XDG_DATA_HOME:-}
+  [[ "$base" == /* ]] || base="$HOME/.local/share"
+  echo "$base/applications/aim-$1.desktop"
+}
+
+# True if the entry of app $1 was written by us for this very app directory.
+# Another AIM_ROOT may have an app with the same id.
+owns_desktop_entry() {
+  local f
+  f=$(desktop_file "$1")
+  [[ -f "$f" && ! -L "$f" ]] \
+    && grep -qxF -- "X-AIM-Dir=$(realpath -m -- "$AIM_ROOT/$1")" "$f"
+}
+
+# Refuse paths that would need .desktop escaping. "=" is out because env would
+# take a script path containing it for a variable.
+check_desktop_path() {
+  local LC_ALL=C
+  local re='^/[A-Za-z0-9 _./@+,:~-]*$'
+  [[ "$1" =~ $re ]] || die "cannot use this path in a desktop entry: $1"
+}
+
+# Print the real path of $2 if it is a regular file inside image $1. Links in an
+# image can point at any host file.
+image_file() {
+  local root real
+  root=$(realpath -e -- "$1") || return 1
+  real=$(realpath -e -- "$2" 2>/dev/null) || return 1
+  [[ -f "$real" && "$real" == "$root"/* ]] || return 1
+  echo "$real"
+}
+
+# Print the first value of key $2 in the main group of desktop file $1.
+desktop_value() {
+  local line group="" re="^$2[[:space:]]*=[[:space:]]*(.*)$"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line%"${line##*[![:space:]]}"}
+    if [[ "$line" == "["* ]]; then
+      group=$line
+    elif [[ "$group" == "[Desktop Entry]" && "$line" =~ $re ]]; then
+      echo "${BASH_REMATCH[1]}"
+      return 0
+    fi
+  done < <(head -c 65536 -- "$1" | tr -d '\0')
+}
+
+is_plain_name() {
+  local LC_ALL=C
+  [[ -n "$1" && ${#1} -le 64 && "$1" != *[!\ -~]* && "$1" != *\\* ]]
+}
+
+is_window_class() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z0-9_.-]+$ ]]
+}
+
+# The desktop shell decodes the icon outside the sandbox, so accept only PNG
+# files of moderate size.
+is_small_png() {
+  local size head w h
+  size=$(stat -c %s -- "$1") || return 1
+  ((size <= 1048576)) || return 1
+  head=$(od -An -v -tx1 -N16 -- "$1" | tr -d ' \n')
+  [[ "$head" == 89504e470d0a1a0a0000000d49484452 ]] || return 1
+  read -r w h < <(od -An -v -tu4 --endian=big -j16 -N8 -- "$1") || return 1
+  [[ -n "$w" && -n "$h" ]] || return 1
+  ((w > 0 && w <= 1024 && h > 0 && h <= 1024))
+}
+
+# Write the entry and icon of installed app $1. Handles every error itself,
+# since "set -e" is off when the caller tests the result.
+write_desktop_entry() {
+  local id=$1 entry dir root script
+  entry=$(desktop_file "$id")
+  if [[ -e "$entry" || -L "$entry" ]] && ! owns_desktop_entry "$id"; then
+    die "$entry was not created for this app, leaving it alone"
+  fi
+  root=$(realpath -m -- "$AIM_ROOT") || die "cannot resolve $AIM_ROOT"
+  dir=$(realpath -e -- "$AIM_ROOT/$id") || die "cannot resolve $AIM_ROOT/$id"
+  script=$(script_path) || die "cannot resolve the path of this script"
+  check_desktop_path "$dir"
+  check_desktop_path "$root"
+  check_desktop_path "$script"
+
+  local exec="\"$script\" run --gui-errors $id"
+  [[ "$root" == "$(realpath -m -- "$HOME/.var/img")" ]] \
+    || exec="env \"AIM_ROOT=$root\" $exec"
+
+  local f real name="" class=""
+  for f in "$dir"/app/*.desktop; do
+    real=$(image_file "$dir/app" "$f") || continue
+    name=$(desktop_value "$real" Name)
+    class=$(desktop_value "$real" StartupWMClass)
+    is_window_class "$class" || class=$(basename -- "$f" .desktop)
+    break
+  done
+  is_plain_name "$name" || name=$id
+  is_window_class "$class" || class=$id
+
+  local tmp icon=application-x-executable
+  for f in "$dir"/app/.DirIcon "$dir"/app/*.png; do
+    real=$(image_file "$dir/app" "$f") || continue
+    is_small_png "$real" || continue
+    tmp=$(mktemp "$dir/.icon.XXXXXX") || die "could not store the icon"
+    { cat -- "$real" > "$tmp" && mv -fT -- "$tmp" "$dir/icon.png"; } \
+      || { rm -f -- "$tmp"; die "could not store the icon"; }
+    icon="$dir/icon.png"
+    break
+  done
+  [[ "$icon" == /* ]] || rm -f -- "$dir/icon.png"
+
+  mkdir -p -- "${entry%/*}" || die "could not create ${entry%/*}"
+  tmp=$(mktemp "${entry%/*}/.aim.XXXXXX") || die "could not write $entry"
+  {
+    cat > "$tmp" <<EOF && chmod 644 -- "$tmp" && mv -fT -- "$tmp" "$entry"
+[Desktop Entry]
+Type=Application
+Name=$name (AppImage)
+Exec=$exec
+Icon=$icon
+Terminal=false
+StartupNotify=false
+StartupWMClass=$class
+X-AIM-Dir=$dir
+EOF
+  } || { rm -f -- "$tmp"; die "could not write $entry"; }
+}
+
+# After a version swap, which has succeeded by now: only warn on errors.
+refresh_desktop_entry() {
+  owns_desktop_entry "$1" || return 0
+  (write_desktop_entry "$1") || warn "could not refresh the menu entry of $1"
+}
+
+# Delete the entry and icon of app $1, if they are ours.
+delete_desktop_entry() {
+  local entry
+  entry=$(desktop_file "$1")
+  if owns_desktop_entry "$1"; then
+    rm -f -- "$entry"
+    echo "deleted $entry"
+  fi
+  rm -f -- "$AIM_ROOT/$1/icon.png"
+}
+
+cmd_desktop() {
+  local id=$OPT_ID entry
+  entry=$(desktop_file "$id")
+  if [[ "$OPT_DESKTOP_VERB" == add ]]; then
+    [[ -x "$AIM_ROOT/$id/app/AppRun" ]] || die "$id is not installed (aim.sh add)"
+    write_desktop_entry "$id"
+    echo "wrote $entry"
+  elif owns_desktop_entry "$id"; then
+    delete_desktop_entry "$id"
+  elif [[ -e "$entry" || -L "$entry" ]]; then
+    die "$entry was not created for this app, leaving it alone"
+  else
+    echo "$id has no menu entry"
+  fi
+}
+
 # ── Command: run ─────────────────────────────────────────────────────────────
 
 cmd_run() {
@@ -830,7 +1035,7 @@ ALIAS_RE='^alias aim=.* # aim-alias$'
 # other when it runs it.
 alias_line() {
   local q
-  printf -v q '%q' "$(realpath -- "${BASH_SOURCE[0]}")"
+  printf -v q '%q' "$(script_path)"
   printf 'alias aim=%q # aim-alias\n' "$q"
 }
 
@@ -882,6 +1087,7 @@ main() {
     rollback) cmd_rollback ;;
     run) cmd_run ;;
     config) cmd_config ;;
+    desktop) cmd_desktop ;;
     list) cmd_list ;;
     status) cmd_status ;;
     remove) cmd_remove ;;

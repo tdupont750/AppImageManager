@@ -12,7 +12,7 @@ shellcheck aim.sh
 AIM_ROOT=<temp dir> ./aim.sh run <id> --dry-run   # needs <temp dir>/<id>/app/AppRun, executable
 ```
 
-- Always set `AIM_ROOT` to a temp dir when testing, so real app data is not touched.
+- Always set `AIM_ROOT` to a temp dir when testing, so real app data is not touched. Set `XDG_DATA_HOME` to one too, or `desktop add` writes to the real menu.
 - `--dry-run` returns before the cleanup trap and the `bwrap` call. To cover those, put a stub `bwrap` first on `PATH` and do a normal `run`.
 - The devcontainer has `bwrap`, `squashfs-tools` and `shellcheck`. `bwrap --proc` fails there with "Can't mount proc" unless the container was started with `--security-opt unmask=ALL`. Do not change `aim.sh` to work around this; for tests, use a `bwrap` wrapper on `PATH` that swaps `--proc /proc` for `--ro-bind /proc /proc`.
 - Fixture AppImage: `mksquashfs src fs.sqfs`, then `cat /bin/true fs.sqfs > T.AppImage`, where `src/AppRun` is an executable script.
@@ -31,6 +31,7 @@ Do not weaken these without asking:
 - Call `check_id` before building any path from an app id; those paths reach `rm -rf`.
 - Ids derived from an AppImage are attacker-controlled. Only an explicit id, or an `update` the user confirmed (prompt or `--yes`), may attach an image to existing data.
 - Do not add steps that execute an AppImage on the host. The `--appimage-extract` fallback in `cmd_add` is the only exception, and it must warn.
+- Menu entries are generated, never copied from the image, and carry no sandbox flags. Image metadata goes through `image_file` and the checks next to it. Replace or delete an entry only if `owns_desktop_entry`.
 - Never touch `~/.var/app` (Flatpak).
 
 ## Conventions
