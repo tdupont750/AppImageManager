@@ -17,10 +17,13 @@ SANDBOX_HOME=/home/sandbox
 
 # ── Globals ──────────────────────────────────────────────────────────────────
 
-# Set by parse_args and read by the cmd_* functions. Nothing else assigns them.
+# Set by parse_args and read by the cmd_* functions. Nothing else assigns them,
+# except that resolve_target sets OPT_ID.
 COMMAND=""
-OPT_ID=""            # explicit app-id, already checked; empty = derive it (add, update)
-OPT_FILE=""          # add, update
+OPT_ID=""            # app-id, already checked; empty = derive it from OPT_FILE.
+                     # resolve_target does that for all but add and update
+OPT_FILE=""          # AppImage to add or update from, or to derive the app-id from
+OPT_FILE_DEFAULT=0   # OPT_FILE was not given but found in the working directory
 OPT_UNSANDBOXED=0    # add
 OPT_YES=0            # update, --add-alias, --remove-alias
 OPT_PURGE=0          # remove
@@ -62,23 +65,26 @@ usage() {
   cat <<'EOF'
 usage: aim.sh <command> [options]
 
+<app> is an app-id or an AppImage file, see below.
+
 apps:
-  add <file.AppImage> [<app-id>]     Extract an AppImage and store it as an app
+  add [<file.AppImage> [<app-id>]]   Extract an AppImage and store it as an app
     --unsandboxed                    Store it as is and run it with full access
                                      to your account
-  update <file.AppImage> [<app-id>]  Replace an app's version, keeping its data
+  update [<file.AppImage> [<app-id>]]
+                                     Replace an app's version, keeping its data
     -y, --yes                        Do not ask for confirmation
-  rollback <app-id>                  Swap back to the previous version
-  remove <app-id>                    Delete an app's binaries, keep its data
+  rollback <app>                     Swap back to the previous version
+  remove <app>                       Delete an app's binaries, keep its data
     --purge-data                     Delete its data too (always asks)
   list                               List installed apps
-  status [<app-id> [<key>]]          Show the setup, or one app and its settings
+  status [<app> [<key>]]             Show the setup, or one app and its settings
                                      With a key, print only its value: dir,
                                      installed, sandbox, rollback, desktop,
                                      or a setting (below)
 
 sandbox (an --unsandboxed app takes no options but --dry-run and --gui-errors):
-  run <app-id> [-- <app args>...]    Run an app in the sandbox
+  run [<app>] [-- <app args>...]     Run an app in the sandbox
     --net, --no-net                  Network access (default: no)
     --wayland, --no-wayland          Wayland socket (default: yes)
     --audio, --no-audio              Audio sockets (default: yes)
@@ -86,15 +92,15 @@ sandbox (an --unsandboxed app takes no options but --dry-run and --gui-errors):
     --clear-cache                    Empty the app's cache first
     --dry-run                        Print the bwrap command, change nothing
     --gui-errors                     Also show aim's own errors in a dialog
-  config set <app-id> <key> <yes|no>
+  config set <app> <key> <yes|no>
                                      Save a setting for all later runs
-  config reset <app-id> [<key>]      Forget one saved setting, or all of them
+  config reset <app> [<key>]         Forget one saved setting, or all of them
                                      Keys: net, wayland, audio, gpu. A run
                                      option overrides the saved setting.
 
 application menu:
-  desktop add <app-id>               Add an app to the menu, or refresh its entry
-  desktop remove <app-id>            Remove it from the menu
+  desktop add [<app>]                Add an app to the menu, or refresh its entry
+  desktop remove <app>               Remove it from the menu
 
 shell alias (~/.bashrc and ~/.zshrc, asks for each; -y or --yes to skip):
   --add-alias                        Add the alias "aim" for this script
@@ -105,6 +111,14 @@ shell alias (~/.bashrc and ~/.zshrc, asks for each; -y or --yes to skip):
 app-id is reverse-DNS style, e.g. com.example.App. If add or update is given
 none, it is taken from the AppImage's metadata or file name. update --yes
 needs it for an unsandboxed app.
+
+An <app> that contains a "/" or ends in .AppImage is a file. It only selects the
+installed app with the app-id taken from it: run starts the installed version,
+not the file. rollback, remove and config ask before they use such an app-id.
+
+add, update, run and desktop add use the AppImage in the working directory if
+none is given and there is exactly one. add --unsandboxed and update --yes
+always need the file.
 EOF
 }
 
@@ -120,6 +134,42 @@ check_policy_key() {
     net|wayland|audio|gpu) ;;
     *) usage_error "unknown setting: '$1'; use net, wayland, audio or gpu" ;;
   esac
+}
+
+# True if $1 names an AppImage file, not an app-id. Must not look at the disk:
+# files in the working directory would change the meaning of an app-id.
+is_file_arg() {
+  [[ "$1" == */* || "$1" == *.[Aa][Pp][Pp][Ii][Mm][Aa][Gg][Ee] ]]
+}
+
+# Take $1 as the app to work on: an app-id, or a file for resolve_target.
+set_target() {
+  if is_file_arg "$1"; then
+    OPT_FILE=$1
+  else
+    check_id "$1"
+    OPT_ID=$1
+  fi
+}
+
+# Use the only AppImage in the working directory. $1 is what the command needs.
+# Never call this for a command that deletes or grants something.
+default_image() {
+  local f
+  local -a images=()
+  # With "./", a name starting with "-" is not taken for an option.
+  for f in ./*.[Aa][Pp][Pp][Ii][Mm][Aa][Gg][Ee]; do
+    [[ ! -f "$f" ]] || images+=("$f")
+  done
+  ((${#images[@]} > 0)) \
+    || usage_error "$COMMAND needs $1; there is no AppImage in the working directory"
+  if ((${#images[@]} > 1)); then
+    echo "aim: AppImages in the working directory:" >&2
+    printf '  %q\n' "${images[@]}" >&2
+    usage_error "$COMMAND needs $1; there is more than one AppImage to choose from"
+  fi
+  OPT_FILE=${images[0]}
+  OPT_FILE_DEFAULT=1
 }
 
 # Parse and validate the whole command line before any command runs, so that a
@@ -163,35 +213,46 @@ parse_args() {
   local n=${#pos[@]}
   case "$COMMAND" in
     add|update)
-      ((n >= 1)) || usage_error "$COMMAND needs an AppImage file"
       ((n <= 2)) || usage_error "unexpected argument for $COMMAND: ${pos[2]}"
-      OPT_FILE=${pos[0]}
+      if ((n == 0)); then
+        # Full access must not depend on what happens to be in a directory.
+        ((!OPT_UNSANDBOXED)) || usage_error "add --unsandboxed needs an AppImage file"
+        ((!OPT_YES)) || usage_error "update --yes needs an AppImage file"
+        default_image "an AppImage file"
+      else
+        OPT_FILE=${pos[0]}
+      fi
       # An empty id is an error, not a request to derive one.
       if ((n == 2)); then
         check_id "${pos[1]}"
+        [[ "$COMMAND" != add ]] || ! is_file_arg "${pos[1]}" \
+          || usage_error "an app-id must not end in .AppImage: ${pos[1]}"
         OPT_ID=${pos[1]}
       fi
       ;;
     rollback|run|remove)
-      ((n >= 1)) || usage_error "$COMMAND needs an app-id"
       if ((n > 1)); then
         [[ "$COMMAND" != run ]] || usage_error "unexpected argument: ${pos[1]}; app arguments go after --"
         usage_error "unexpected argument for $COMMAND: ${pos[1]}"
       fi
-      check_id "${pos[0]}"
-      OPT_ID=${pos[0]}
+      if ((n == 1)); then
+        set_target "${pos[0]}"
+      elif [[ "$COMMAND" == run ]]; then
+        default_image "an app-id or AppImage file"
+      else
+        usage_error "$COMMAND needs an app-id or AppImage file"
+      fi
       ;;
     config)
       OPT_CONFIG_VERB=${pos[0]:-}
       local max
       case "$OPT_CONFIG_VERB" in
-        set) max=4; ((n >= 4)) || usage_error "config set needs an app-id, a setting and yes or no" ;;
-        reset) max=3; ((n >= 2)) || usage_error "config reset needs an app-id" ;;
+        set) max=4; ((n >= 4)) || usage_error "config set needs an app-id or AppImage file, a setting and yes or no" ;;
+        reset) max=3; ((n >= 2)) || usage_error "config reset needs an app-id or AppImage file" ;;
         *) usage_error "config needs set or reset, got: '$OPT_CONFIG_VERB'" ;;
       esac
       ((n <= max)) || usage_error "unexpected argument for config $OPT_CONFIG_VERB: ${pos[max]}"
-      check_id "${pos[1]}"
-      OPT_ID=${pos[1]}
+      set_target "${pos[1]}"
       if ((n >= 3)); then
         check_policy_key "${pos[2]}"
         OPT_CONFIG_KEY=${pos[2]}
@@ -206,16 +267,19 @@ parse_args() {
       OPT_DESKTOP_VERB=${pos[0]:-}
       [[ "$OPT_DESKTOP_VERB" == add || "$OPT_DESKTOP_VERB" == remove ]] \
         || usage_error "desktop needs add or remove, got: '$OPT_DESKTOP_VERB'"
-      ((n >= 2)) || usage_error "desktop $OPT_DESKTOP_VERB needs an app-id"
       ((n <= 2)) || usage_error "unexpected argument for desktop $OPT_DESKTOP_VERB: ${pos[2]}"
-      check_id "${pos[1]}"
-      OPT_ID=${pos[1]}
+      if ((n == 2)); then
+        set_target "${pos[1]}"
+      elif [[ "$OPT_DESKTOP_VERB" == add ]]; then
+        default_image "an app-id or AppImage file"
+      else
+        usage_error "desktop remove needs an app-id or AppImage file"
+      fi
       ;;
     status)
       ((n <= 2)) || usage_error "unexpected argument for status: ${pos[2]}"
       if ((n >= 1)); then
-        check_id "${pos[0]}"
-        OPT_ID=${pos[0]}
+        set_target "${pos[0]}"
       fi
       if ((n == 2)); then
         case "${pos[1]}" in
@@ -349,19 +413,20 @@ need_unsquashfs() {
     || die "unsquashfs not found, install squashfs-tools"
 }
 
-# Unpack AppImage $1 to directory $2 without executing it. Returns 2 if the file
-# format is not supported, 1 if unpacking failed.
+# Unpack AppImage $1 to directory $2 without executing it, or only the paths
+# matching the patterns that follow. Returns 2 if the file format is not
+# supported, 1 if unpacking failed.
 unsquash_image() {
   local off
   off=$(appimage_offset "$1") || return 2
-  unsquashfs -q -f -o "$off" -d "$2" "$1" >/dev/null || return 1
+  unsquashfs -q -f -o "$off" -d "$2" "$1" "${@:3}" >/dev/null || return 1
 }
 
-# Unpack the stored or new image $1 of an unsandboxed app to $2, only to read
-# its metadata. Prints no errors: the caller can do without.
+# Unpack image $1 to $2 only to read its metadata: all of it, or the paths
+# matching the patterns that follow. Prints no errors.
 unpack_metadata() {
   local rc=0
-  unsquash_image "$1" "$2" 2>/dev/null || rc=$?
+  unsquash_image "$@" 2>/dev/null || rc=$?
   # Read-only directories could not be deleted later.
   [[ ! -d "$2" ]] || chmod -R u+rwX "$2" || rc=1
   return "$rc"
@@ -420,6 +485,63 @@ prompt_yes() {
   [[ "$ans" == [yY] || "$ans" == [yY][eE][sS] ]]
 }
 
+# ── Selecting an app by file ─────────────────────────────────────────────────
+
+# If an AppImage file was given in place of an app-id, set OPT_ID from it. The
+# file is untrusted and can claim any id, so whatever deletes, downgrades or
+# grants something needs the user's consent here.
+resolve_target() {
+  ((!OPT_FILE_DEFAULT)) \
+    || echo "aim: using ${OPT_FILE@Q}, the only AppImage in the working directory" >&2
+  [[ "$COMMAND" != add && "$COMMAND" != update ]] || return 0
+  [[ -n "$OPT_FILE" ]] || return 0
+
+  local file=$OPT_FILE id src derived rc=0 tmp qtmp
+  [[ -f "$file" ]] || die "no such file: $file"
+  is_elf "$file" || die "not an AppImage (no ELF header): $file"
+  need_unsquashfs
+  tmp=$(mktemp -d)
+  printf -v qtmp '%q' "$tmp"
+  # shellcheck disable=SC2064
+  trap "rm -rf -- $qtmp" EXIT
+  # Only what derive_id reads. If the format is not supported (2), it uses the
+  # file name, like add --unsandboxed.
+  unpack_metadata "$file" "$tmp/app" '*.desktop' \
+    'usr/share/metainfo/*.xml' 'usr/share/appdata/*.xml' || rc=$?
+  ((rc != 1)) || die "cannot read the metadata of $file, please pass the app-id"
+  derived=$(derive_id "$tmp/app" "$file") \
+    || die "cannot determine an app-id from $file, please pass one"
+  # Not left to the trap: run sets its own, or replaces this process.
+  rm -rf -- "$tmp"
+  trap - EXIT
+
+  id=${derived% *} src=${derived##* }
+  check_id "$id"
+  [[ -d "$AIM_ROOT/$id" ]] \
+    || die "$id (from $src) is not installed; use aim.sh add, or pass the app-id (see aim.sh list)"
+  OPT_ID=$id
+
+  local action=""
+  case "$COMMAND" in
+    run)
+      echo "aim: running the installed $id (from $src), not the file itself" >&2
+      return 0
+      ;;
+    rollback) action="Roll back $id to its previous version?" ;;
+    # --purge-data asks for the app-id anyway.
+    remove) ((OPT_PURGE)) || action="Remove $id?" ;;
+    config)
+      if [[ "$OPT_CONFIG_VERB" == set ]]; then
+        action="Save $OPT_CONFIG_KEY=$OPT_CONFIG_VALUE for $id?"
+      else
+        action="Reset ${OPT_CONFIG_KEY:-all saved settings} of $id?"
+      fi
+      ;;
+  esac
+  echo "aim: using app-id $id (from $src)" >&2
+  [[ -z "$action" ]] || prompt_yes "$action" || die "aborted, nothing changed"
+}
+
 # ── Command: add ─────────────────────────────────────────────────────────────
 
 # Derive the id of a new app from its unpacked image $1 and AppImage file $2.
@@ -429,6 +551,7 @@ pick_new_id() {
   derived=$(derive_id "$1" "$2") || die "cannot determine an app-id, please pass one"
   id=${derived% *} src=${derived##* }
   check_id "$id"
+  ! is_file_arg "$id" || die "$id (from $src) looks like a file name, please pass an app-id"
   dir="$AIM_ROOT/$id"
   # The image picks this id, so it must not gain another app's data.
   [[ ! -e "$dir/app" ]] \
@@ -724,7 +847,7 @@ status_all() {
   if command -v unsquashfs >/dev/null 2>&1; then
     status_line unsquashfs yes
   else
-    status_line unsquashfs "no (required by add, update and menu entries of unsandboxed apps)"
+    status_line unsquashfs "no (required by add, update, AppImage files given as <app>, and menu entries of unsandboxed apps)"
   fi
   echo
   echo "apps:"
@@ -1309,6 +1432,7 @@ cmd_remove_alias() {
 
 main() {
   parse_args "$@"
+  resolve_target
   case "$COMMAND" in
     add) cmd_add ;;
     update) cmd_update ;;

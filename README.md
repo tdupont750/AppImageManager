@@ -9,7 +9,7 @@
 - Linux, bash, coreutils, diffutils
 - `bwrap` (package `bubblewrap`), not needed for unsandboxed apps
 - `flock` (package `util-linux`)
-- `unsquashfs` (package `squashfs-tools`), for `add`, `update` and menu entries of unsandboxed apps
+- `unsquashfs` (package `squashfs-tools`), for `add`, `update`, [selecting an app by file](#selecting-an-app-by-file) and menu entries of unsandboxed apps
 
 ## Usage
 
@@ -58,7 +58,25 @@ App ids are reverse-DNS style; letters, digits, `.`, `_` and `-` are allowed. If
 
 The AppImage controls this metadata, so it could claim another app's id. For that reason `add` refuses a derived id that already has data; pass the id explicitly to reuse the data. `update` asks for confirmation instead.
 
-`run` options:
+### Selecting an app by file
+
+Commands that take an app-id also accept an AppImage file, and use the id they find in it:
+
+```bash
+./aim.sh run ~/Downloads/Editor.AppImage
+./aim.sh status ~/Downloads/Editor.AppImage
+cd ~/Downloads && aim add && aim run       # the only AppImage in this directory
+```
+
+- An argument is a file if it contains a `/` or ends in `.AppImage` (in any case). App ids therefore must not end in `.AppImage`.
+- **The file only selects the installed app.** `run` starts the installed version, even if the file is a newer one, and never adds anything.
+- The file could claim another app's id. `rollback`, `remove` and `config` therefore ask first (`remove --purge-data` has you type the id, as always). Scripts should pass the id.
+- If you added the app under an id of your own, its file does not lead to it; pass that id. An id taken from the file name changes if you rename the file.
+
+`add`, `update`, `run` and `desktop add` need no argument if the working directory contains exactly one AppImage. They print the one they use. `add --unsandboxed` and `update --yes` always need the file, all other commands an app-id or file.
+
+### Run options
+
 
 | Option | Effect |
 |---|---|
@@ -67,7 +85,7 @@ The AppImage controls this metadata, so it could claim another app's id. For tha
 | `--audio`, `--no-audio` | PipeWire and PulseAudio sockets (default: yes) |
 | `--gpu`, `--no-gpu` | `/dev/dri` and related `/sys` paths (default: yes) |
 | `--clear-cache` | Empty the app's cache before starting |
-| `--dry-run` | Print the `bwrap` command instead of running it; changes nothing on disk |
+| `--dry-run` | Print the `bwrap` command instead of running it; changes nothing on disk, apart from a temporary directory if the app is given as a file |
 | `--gui-errors` | Also show aim's own errors with `kdialog` or `notify-send`. Used by menu entries; errors of the app itself go to the journal |
 
 Options go after the command. Unknown options and extra arguments are errors (exit status 2), and nothing is changed. `-h` or `--help` works after any command.

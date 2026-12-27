@@ -27,6 +27,8 @@ Do not weaken these without asking:
 - `--share-net` only with `--net`, or a `net` setting the user saved with `config set`.
 - Saved settings live in `<id>/policy/`, outside every directory mounted in the sandbox. Read them only through `read_saved`; an invalid one makes `run` abort, never fall back to the default.
 - `remove` must delete any saved setting that grants more than its default (today only `net`).
+- An id derived from a file given in place of an app-id (`resolve_target`) may only select an installed app, never store or run the file. `rollback`, `remove` and `config` must ask before using it, and so must any new command that deletes, downgrades or grants something.
+- Only `add`, `update`, `run` and `desktop add` may default to the AppImage in the working directory (`default_image`), and not with `--unsandboxed` or `--yes`.
 - `/app` stays read-only, and the environment stays `--clearenv` plus an explicit list.
 - Call `check_id` before building any path from an app id; those paths reach `rm -rf`.
 - Ids derived from an AppImage are attacker-controlled. Only an explicit id, or an `update` the user confirmed (prompt or `--yes`), may attach an image to existing data.
@@ -38,9 +40,10 @@ Do not weaken these without asking:
 
 ## Conventions
 
-- `parse_args` validates the whole command line before any side effect and sets the `COMMAND`/`OPT_*` globals; `cmd_*` functions only read them. Reject unknown options and extra arguments, never ignore them.
+- `parse_args` validates the whole command line before any side effect and sets the `COMMAND`/`OPT_*` globals; `cmd_*` functions only read them. In between, `resolve_target` sets `OPT_ID` if a file was given in its place. Reject unknown options and extra arguments, never ignore them.
 - Usage errors exit 2 (`usage_error`), everything else exits 1 (`die`).
-- `list`, `status` and `run --dry-run` never write to disk. `resolve_policy` and `build_sandbox_args` must not either.
+- Whether an argument is a file or an app-id is decided by its spelling (`is_file_arg`), never by what exists on disk.
+- `list`, `status` and `run --dry-run` never write to disk, except for the temporary directory that `resolve_target` deletes before it returns. `resolve_policy` and `build_sandbox_args` must not either.
 
 ## Gotchas
 
