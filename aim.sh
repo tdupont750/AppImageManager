@@ -2,7 +2,7 @@
 # aim.sh - AppImageMan: run untrusted AppImages in a bubblewrap sandbox.
 # See README.md for usage and the sandbox policy.
 #
-# Storage: ~/.var/img/<id>/{app,app.old,config,data,cache,state,runtime,tmp}
+# Storage: ~/.var/img/<id>/{app,app.old,policy,config,data,cache,state,runtime,tmp}
 # (~/.var/app is reserved for Flatpak.)
 #
 # Future work: separate unprivileged Linux account, seccomp, landlock,
@@ -22,14 +22,19 @@ OPT_FILE=""          # add, update
 OPT_YES=0            # update
 OPT_PURGE=0          # remove
 OPT_STATUS_KEY=""    # status; empty = the full table
-# run. These defaults are the default sandbox policy, which status reports.
-OPT_NET=0
-OPT_WAYLAND=1
-OPT_AUDIO=1
-OPT_GPU=1
-OPT_CLEAR_CACHE=0
-OPT_DRY_RUN=0
-APP_ARGS=()          # everything after --
+OPT_CONFIG_VERB=""   # config: set or reset
+OPT_CONFIG_KEY=""    # config; empty = every key (reset only)
+OPT_CONFIG_VALUE=""  # config set
+declare -A OPT_POLICY=()  # run; only the keys given as flags
+OPT_CLEAR_CACHE=0    # run
+OPT_DRY_RUN=0        # run
+APP_ARGS=()          # run; everything after --
+
+# Sandbox settings, each yes or no.
+POLICY_KEYS=(net wayland audio gpu)
+declare -rA POLICY_DEFAULT=([net]=no [wayland]=yes [audio]=yes [gpu]=yes)
+declare -A POLICY=()         # effective values, set by resolve_policy
+declare -A POLICY_SOURCE=()  # flag, saved or default; set by resolve_policy
 
 SANDBOX_ARGS=()      # bwrap arguments, set by build_sandbox_args
 
@@ -51,18 +56,23 @@ apps:
   remove <app-id>                    Delete an app's binaries, keep its data
     --purge-data                     Delete its data too (always asks)
   list                               List installed apps
-  status [<app-id> [<key>]]          Show the setup, or one app and its run defaults
+  status [<app-id> [<key>]]          Show the setup, or one app and its settings
                                      With a key, print only its value: dir,
-                                     installed, rollback, net, wayland, audio, gpu
+                                     installed, rollback, or a setting (below)
 
 sandbox:
   run <app-id> [-- <app args>...]    Run an app in the sandbox
-    --net                            Allow network access (off by default)
-    --no-wayland                     Do not expose the Wayland socket
-    --no-audio                       Do not expose the audio sockets
-    --no-gpu                         Do not expose the GPU
+    --net, --no-net                  Network access (default: no)
+    --wayland, --no-wayland          Wayland socket (default: yes)
+    --audio, --no-audio              Audio sockets (default: yes)
+    --gpu, --no-gpu                  GPU devices (default: yes)
     --clear-cache                    Empty the app's cache first
     --dry-run                        Print the bwrap command, change nothing
+  config set <app-id> <key> <yes|no>
+                                     Save a setting for all later runs
+  config reset <app-id> [<key>]      Forget one saved setting, or all of them
+                                     Keys: net, wayland, audio, gpu. A run
+                                     option overrides the saved setting.
 
   -h, --help                         Print this help
 
@@ -78,13 +88,20 @@ check_id() {
   [[ "$1" != *..* ]] || die "invalid app-id: '$1'"
 }
 
+check_policy_key() {
+  case "$1" in
+    net|wayland|audio|gpu) ;;
+    *) usage_error "unknown setting: '$1'; use net, wayland, audio or gpu" ;;
+  esac
+}
+
 # Parse and validate the whole command line before any command runs, so that a
 # typo can never take effect halfway.
 parse_args() {
   COMMAND=${1:-help}
   shift || true
   case "$COMMAND" in
-    add|update|rollback|run|list|status|remove) ;;
+    add|update|rollback|run|config|list|status|remove) ;;
     -h|--help|help) COMMAND=help; return 0 ;;
     *) echo "aim: unknown command: $COMMAND" >&2; usage >&2; exit 2 ;;
   esac
@@ -99,10 +116,10 @@ parse_args() {
     case "$COMMAND $1" in
       "update -y"|"update --yes") OPT_YES=1 ;;
       "remove --purge-data") OPT_PURGE=1 ;;
-      "run --net") OPT_NET=1 ;;
-      "run --no-wayland") OPT_WAYLAND=0 ;;
-      "run --no-audio") OPT_AUDIO=0 ;;
-      "run --no-gpu") OPT_GPU=0 ;;
+      "run --net"|"run --wayland"|"run --audio"|"run --gpu")
+        OPT_POLICY[${1#--}]=yes ;;
+      "run --no-net"|"run --no-wayland"|"run --no-audio"|"run --no-gpu")
+        OPT_POLICY[${1#--no-}]=no ;;
       "run --clear-cache") OPT_CLEAR_CACHE=1 ;;
       "run --dry-run") OPT_DRY_RUN=1 ;;
       "run --") shift; APP_ARGS=("$@"); break ;;
@@ -131,6 +148,27 @@ parse_args() {
       fi
       check_id "${pos[0]}"
       OPT_ID=${pos[0]}
+      ;;
+    config)
+      OPT_CONFIG_VERB=${pos[0]:-}
+      local max
+      case "$OPT_CONFIG_VERB" in
+        set) max=4; ((n >= 4)) || usage_error "config set needs an app-id, a setting and yes or no" ;;
+        reset) max=3; ((n >= 2)) || usage_error "config reset needs an app-id" ;;
+        *) usage_error "config needs set or reset, got: '$OPT_CONFIG_VERB'" ;;
+      esac
+      ((n <= max)) || usage_error "unexpected argument for config $OPT_CONFIG_VERB: ${pos[max]}"
+      check_id "${pos[1]}"
+      OPT_ID=${pos[1]}
+      if ((n >= 3)); then
+        check_policy_key "${pos[2]}"
+        OPT_CONFIG_KEY=${pos[2]}
+      fi
+      if ((n == 4)); then
+        [[ "${pos[3]}" == yes || "${pos[3]}" == no ]] \
+          || usage_error "invalid value: '${pos[3]}'; use yes or no"
+        OPT_CONFIG_VALUE=${pos[3]}
+      fi
       ;;
     status)
       ((n <= 2)) || usage_error "unexpected argument for status: ${pos[2]}"
@@ -269,7 +307,7 @@ prompt_yes() {
 # ── Command: add ─────────────────────────────────────────────────────────────
 
 cmd_add() {
-  local file=$OPT_FILE id=$OPT_ID src="" dir=""
+  local file=$OPT_FILE id=$OPT_ID src="" dir="" saved
   [[ -f "$file" ]] || die "no such file: $file"
   if [[ -n "$id" ]]; then
     dir="$AIM_ROOT/$id"
@@ -302,12 +340,14 @@ cmd_add() {
   mkdir -p "$dir"/{config,data,cache,state,runtime,tmp}
   mv "$tmp/squashfs-root" "$dir/app"
   echo "added $id -> $dir/app"
+  saved=$(saved_settings "$dir")
+  [[ -z "$saved" ]] || echo "saved settings apply: $saved"
 }
 
 # ── Command: update ──────────────────────────────────────────────────────────
 
 cmd_update() {
-  local file=$OPT_FILE id=$OPT_ID src="given" dir
+  local file=$OPT_FILE id=$OPT_ID src="given" dir saved
   [[ -f "$file" ]] || die "no such file: $file"
 
   local tmp qtmp
@@ -347,6 +387,8 @@ cmd_update() {
   fi
 
   echo "Update $id ($src) from $file."
+  saved=$(saved_settings "$dir")
+  [[ -z "$saved" ]] || echo "Saved settings also apply to the new version: $saved"
   prompt_yes "The new version gets access to the app's existing data. Continue?" \
     || die "aborted, nothing changed"
 
@@ -406,16 +448,18 @@ app_state() {
 }
 
 # Print the raw value of status key $2 for the app in directory $1.
+# Needs resolve_policy first.
 status_value() {
   local dir=$1 on=0
   case "$2" in
     dir) echo "$dir"; return 0 ;;
     installed) [[ ! -x "$dir/app/AppRun" ]] || on=1 ;;
     rollback) [[ ! -d "$dir/app.old" ]] || on=1 ;;
-    net) on=$OPT_NET ;;
-    wayland) on=$OPT_WAYLAND ;;
-    audio) on=$OPT_AUDIO ;;
-    gpu) on=$OPT_GPU ;;
+    *)
+      [[ "${POLICY[$2]}" != invalid ]] || die "$(invalid_setting "$dir" "$2")"
+      echo "${POLICY[$2]}"
+      return 0
+      ;;
   esac
   if ((on)); then echo yes; else echo no; fi
 }
@@ -436,12 +480,15 @@ status_app() {
   status_line installed "$(status_value "$dir" installed)$note"
   status_line rollback "$(status_value "$dir" rollback)"
   echo
-  echo "run defaults:"
-  status_line net "$(status_value "$dir" net)"
-  for key in wayland audio gpu; do
-    note=""
-    "has_$key" || note=" (not found on this host)"
-    status_line "$key" "$(status_value "$dir" "$key")$note"
+  echo "sandbox settings:"
+  for key in "${POLICY_KEYS[@]}"; do
+    note=${POLICY_SOURCE[$key]}
+    if [[ "${POLICY[$key]}" == invalid ]]; then
+      note+=", run: aim.sh config reset $OPT_ID $key"
+    elif [[ "$key" != net && "${POLICY[$key]}" == yes ]]; then
+      "has_$key" || note+=", not found on this host"
+    fi
+    status_line "$key" "${POLICY[$key]} ($note)"
   done
 }
 
@@ -476,6 +523,7 @@ cmd_status() {
   fi
   local dir="$AIM_ROOT/$OPT_ID"
   [[ -d "$dir" ]] || die "unknown app: $OPT_ID"
+  resolve_policy "$dir"
   if [[ -n "$OPT_STATUS_KEY" ]]; then
     status_value "$dir" "$OPT_STATUS_KEY"
   else
@@ -497,12 +545,83 @@ cmd_remove() {
     rm -rf -- "$dir"
     echo "purged $id"
   else
+    # A saved net is the only setting that can grant more than its default, so
+    # it must not wait for whatever is added under this id next. The others are
+    # kept: dropping a saved "audio no" would turn audio back on.
+    local net="" rc=0 saved
+    net=$(read_saved "$dir" net) || rc=$?
+    if ((rc != 1)) && [[ -d "$dir/policy" && ! -L "$dir/policy" ]]; then
+      rm -rf -- "$dir/policy/net"
+      echo "forgot saved setting net=${net:-invalid}"
+    fi
     rm -rf -- "$dir/app" "$dir/app.old" "$dir/app.new"
     echo "removed binaries of $id (data kept in $dir; use --purge-data to delete)"
+    saved=$(saved_settings "$dir")
+    [[ -z "$saved" ]] || echo "kept saved settings: $saved"
   fi
 }
 
 # ── Sandbox policy ───────────────────────────────────────────────────────────
+
+# Print the saved setting $2 of the app in directory $1. Returns 1 if there is
+# none and 2 if it is invalid. Callers must not treat invalid as unset: most
+# defaults are yes, so a damaged "no" would silently grant access.
+# The file is compared, not read, since bash drops NUL bytes from input.
+read_saved() {
+  local p="$1/policy" f="$1/policy/$2" v
+  [[ -e "$p" || -L "$p" ]] || return 1
+  # Without search permission every file in it would look absent.
+  [[ -d "$p" && ! -L "$p" && -x "$p" ]] || return 2
+  [[ -e "$f" || -L "$f" ]] || return 1
+  [[ -f "$f" && ! -L "$f" && -r "$f" ]] || return 2
+  for v in yes no; do
+    if cmp -s -- "$f" <(echo "$v"); then
+      echo "$v"
+      return 0
+    fi
+  done
+  return 2
+}
+
+invalid_setting() {
+  if [[ -d "$1/policy" && ! -L "$1/policy" ]]; then
+    echo "invalid saved setting $1/policy/$2; run: aim.sh config reset $OPT_ID $2"
+  else
+    echo "$1/policy is not a directory; run: aim.sh config reset $OPT_ID"
+  fi
+}
+
+# Set POLICY and POLICY_SOURCE for the app in directory $1: flag, then saved
+# setting, then default. An invalid saved setting wins over a flag, so that it
+# gets noticed. Must not write to disk.
+resolve_policy() {
+  local key saved rc
+  for key in "${POLICY_KEYS[@]}"; do
+    rc=0
+    saved=$(read_saved "$1" "$key") || rc=$?
+    if ((rc == 2)); then
+      POLICY[$key]=invalid POLICY_SOURCE[$key]=saved
+    elif [[ -n "${OPT_POLICY[$key]:-}" ]]; then
+      POLICY[$key]=${OPT_POLICY[$key]} POLICY_SOURCE[$key]=flag
+    elif ((rc == 0)); then
+      POLICY[$key]=$saved POLICY_SOURCE[$key]=saved
+    else
+      POLICY[$key]=${POLICY_DEFAULT[$key]} POLICY_SOURCE[$key]=default
+    fi
+  done
+}
+
+# Print the saved settings in directory $1 as "net=yes audio=no", if any.
+saved_settings() {
+  local key saved rc out=""
+  for key in "${POLICY_KEYS[@]}"; do
+    rc=0
+    saved=$(read_saved "$1" "$key") || rc=$?
+    ((rc != 1)) || continue
+    out+="${out:+ }$key=${saved:-invalid}"
+  done
+  echo "$out"
+}
 
 # Host resources the policy can expose. Shared by run and status, so that both
 # always agree on what is available.
@@ -513,7 +632,7 @@ has_pulse()    { [[ -S "$(host_runtime_dir)/pulse/native" ]]; }
 has_audio()    { has_pipewire || has_pulse; }
 has_gpu()      { [[ -d /dev/dri ]]; }
 
-# Set SANDBOX_ARGS for the app in $1, from the OPT_* policy options.
+# Set SANDBOX_ARGS for the app in $1, from POLICY (see resolve_policy).
 # Must not write to disk: --dry-run depends on it.
 build_sandbox_args() {
   local dir=$1 host_rt rt
@@ -567,12 +686,12 @@ build_sandbox_args() {
   [[ -e /etc/ssl/certs ]] && [[ -d /etc/ca-certificates ]] \
     && args+=(--ro-bind /etc/ca-certificates /etc/ca-certificates)
 
-  if ((OPT_NET)); then
+  if [[ "${POLICY[net]}" == yes ]]; then
     args+=(--share-net)
     [[ -e /etc/resolv.conf ]] && args+=(--ro-bind /etc/resolv.conf /etc/resolv.conf)
   fi
 
-  if ((OPT_WAYLAND)); then
+  if [[ "${POLICY[wayland]}" == yes ]]; then
     local wd="${WAYLAND_DISPLAY:-wayland-0}"
     if has_wayland; then
       args+=(--ro-bind "$host_rt/$wd" "$rt/$wd" --setenv WAYLAND_DISPLAY "$wd")
@@ -581,7 +700,7 @@ build_sandbox_args() {
     fi
   fi
 
-  if ((OPT_AUDIO)); then
+  if [[ "${POLICY[audio]}" == yes ]]; then
     local found=0
     if has_pipewire; then
       args+=(--ro-bind "$host_rt/pipewire-0" "$rt/pipewire-0"); found=1
@@ -593,7 +712,7 @@ build_sandbox_args() {
     ((found)) || warn "no PipeWire/Pulse socket found in $host_rt"
   fi
 
-  if ((OPT_GPU)); then
+  if [[ "${POLICY[gpu]}" == yes ]]; then
     if has_gpu; then
       args+=(--dev-bind /dev/dri /dev/dri)
       [[ -d /sys/dev/char ]] && args+=(--ro-bind /sys/dev/char /sys/dev/char)
@@ -606,12 +725,62 @@ build_sandbox_args() {
   SANDBOX_ARGS=("${args[@]}" --chdir "$SANDBOX_HOME" /app/AppRun "${APP_ARGS[@]}")
 }
 
+# ── Command: config ──────────────────────────────────────────────────────────
+
+# Settings live in policy/, which is never mounted. They must not move to
+# config/: the app can write there, and could grant itself network access.
+cmd_config() {
+  local id=$OPT_ID key=$OPT_CONFIG_KEY value=$OPT_CONFIG_VALUE
+  local dir="$AIM_ROOT/$id"
+  local p="$dir/policy"
+  [[ -d "$dir" ]] || die "unknown app: $id"
+  if [[ -n "$key" && ( -e "$p" || -L "$p" ) ]]; then
+    [[ -d "$p" && ! -L "$p" ]] \
+      || die "$p is not a directory; run: aim.sh config reset $id"
+  fi
+
+  if [[ "$OPT_CONFIG_VERB" == set ]]; then
+    [[ -x "$dir/app/AppRun" ]] || die "$id is not installed (aim.sh add)"
+    local tmp
+    mkdir -p -- "$p"
+    tmp=$(mktemp "$p/.new.XXXXXX")
+    # Rename, so that a run never sees a half-written setting.
+    { echo "$value" > "$tmp" && mv -fT -- "$tmp" "$p/$key"; } \
+      || { rm -f -- "$tmp"; die "could not save $key"; }
+    echo "$id: saved $key=$value"
+    [[ "$key=$value" != net=yes ]] \
+      || echo "every run of $id now has network access, unless --no-net is given"
+    return 0
+  fi
+
+  local saved
+  saved=$(saved_settings "$dir")
+  # Without a key this also repairs a policy that is not a directory.
+  rm -rf -- "$p${key:+/$key}"
+  if [[ -n "$key" ]]; then
+    echo "$id: $key is back to its default (${POLICY_DEFAULT[$key]})"
+  elif [[ -n "$saved" ]]; then
+    echo "$id: forgot saved settings: $saved"
+  else
+    echo "$id has no saved settings"
+  fi
+}
+
 # ── Command: run ─────────────────────────────────────────────────────────────
 
 cmd_run() {
   local id=$OPT_ID
   local dir="$AIM_ROOT/$id"
   [[ -x "$dir/app/AppRun" ]] || die "$id is not installed (aim.sh add)"
+
+  local key
+  resolve_policy "$dir"
+  for key in "${POLICY_KEYS[@]}"; do
+    [[ "${POLICY[$key]}" != invalid ]] || die "$(invalid_setting "$dir" "$key")"
+  done
+  if [[ "${POLICY[net]} ${POLICY_SOURCE[net]}" == "yes saved" ]]; then
+    echo "aim: network access allowed by saved setting" >&2
+  fi
 
   if ((OPT_DRY_RUN)); then
     build_sandbox_args "$dir"
@@ -647,6 +816,7 @@ main() {
     update) cmd_update ;;
     rollback) cmd_rollback ;;
     run) cmd_run ;;
+    config) cmd_config ;;
     list) cmd_list ;;
     status) cmd_status ;;
     remove) cmd_remove ;;

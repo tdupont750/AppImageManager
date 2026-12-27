@@ -6,7 +6,7 @@
 
 ## Requirements
 
-- Linux, bash, coreutils
+- Linux, bash, coreutils, diffutils
 - `bwrap` (package `bubblewrap`)
 - `unsquashfs` (package `squashfs-tools`): optional, but see the warning under [Security notes](#security-notes)
 
@@ -21,7 +21,9 @@
 ./aim.sh rollback org.example.Editor                 # back to the previous version
 ./aim.sh list
 ./aim.sh status                                       # setup and all apps
-./aim.sh status org.example.Editor                    # one app and its run defaults
+./aim.sh status org.example.Editor                    # one app and its sandbox settings
+./aim.sh config set org.example.Editor net yes        # save a setting for later runs
+./aim.sh config reset org.example.Editor net          # forget it
 ./aim.sh remove org.example.Editor                  # keeps app data
 ./aim.sh remove org.example.Editor --purge-data     # deletes everything, asks first
 ```
@@ -38,16 +40,25 @@ The AppImage controls this metadata, so it could claim another app's id. For tha
 
 | Option | Effect |
 |---|---|
-| `--net` | Allow network access (off by default) |
-| `--no-wayland` | Do not expose the Wayland socket |
-| `--no-audio` | Do not expose the PipeWire and PulseAudio sockets |
-| `--no-gpu` | Do not expose `/dev/dri` and related `/sys` paths |
+| `--net`, `--no-net` | Network access (default: no) |
+| `--wayland`, `--no-wayland` | Wayland socket (default: yes) |
+| `--audio`, `--no-audio` | PipeWire and PulseAudio sockets (default: yes) |
+| `--gpu`, `--no-gpu` | `/dev/dri` and related `/sys` paths (default: yes) |
 | `--clear-cache` | Empty the app's cache before starting |
 | `--dry-run` | Print the `bwrap` command instead of running it; changes nothing on disk |
 
 Options go after the command. Unknown options and extra arguments are errors (exit status 2), and nothing is changed. `-h` or `--help` works after any command.
 
-`status <app-id> <key>` prints a single value for use in scripts. Keys: `dir`, `installed`, `rollback`, `net`, `wayland`, `audio`, `gpu`. All but `dir` are `yes` or `no`; the last four are the defaults `run` uses without options.
+`status <app-id> <key>` prints a single value for use in scripts. Keys: `dir`, `installed`, `rollback`, `net`, `wayland`, `audio`, `gpu`. All but `dir` are `yes` or `no`; the last four are what `run` uses without options.
+
+### Saved settings
+
+`config set <app-id> <key> <yes|no>` saves `net`, `wayland`, `audio` or `gpu` for one app. A `run` option overrides the saved setting for that run, and a saved setting overrides the default. `status <app-id>` shows the result and where each value comes from.
+
+- **`net yes` gives the app network access on every run.** `run` prints a line when that happens.
+- `update` and `rollback` keep saved settings, so a new version gets them too. `update` lists them before asking.
+- `remove` forgets a saved `net`, so nothing added under that id later inherits network access. It keeps the others.
+- If a saved setting is damaged, `run` refuses to start until you `config reset` it.
 
 ## Updating
 
@@ -65,6 +76,7 @@ Everything for an app lives in `~/.var/img/<app-id>/`. Set `AIM_ROOT` to use a d
 |---|---|---|
 | `app` | `/app` (read-only) | Until `remove` |
 | `app.old` | Not mounted (previous version, for `rollback`) | Until the next `update` or `remove` |
+| `policy` | Not mounted (saved settings, out of the app's reach) | Until `config reset`; `remove` deletes only `net` |
 | `config` | `~/.config` | Persistent |
 | `data` | `~/.local/share` | Persistent |
 | `state` | `~/.local/state` | Persistent |
@@ -82,7 +94,7 @@ Run only one instance of an app at a time: starting or exiting one wipes the `tm
 |---|---|
 | Host home directory | None |
 | `/usr`, system libraries, selected `/etc` files | Read-only |
-| Network | None, unless `--net` |
+| Network | None, unless `--net` or a saved `net yes` |
 | Wayland, PipeWire, PulseAudio | Individual sockets, on by default |
 | GPU | `/dev/dri`, on by default |
 | D-Bus, X11 | None |
@@ -93,7 +105,7 @@ Run only one instance of an app at a time: starting or exiting one wipes the `tm
 - **Without `unsquashfs`, `add` executes the AppImage unsandboxed** to extract it, and prints a warning. The same happens for files that are not 64-bit ELF. Install `squashfs-tools` before adding anything you do not trust.
 - PipeWire and PulseAudio access may let an app record from your microphone, not only play sound. Use `--no-audio` if it is not needed.
 - GPU access also exposes `/sys/devices` read-only, which reveals hardware details. Use `--no-gpu` if it is not needed.
-- With `--net` the app shares the host network, including services on localhost and your LAN.
+- With network access the app shares the host network, including services on localhost and your LAN.
 - There is no seccomp filter and there are no resource limits. The host kernel is shared. For highly suspicious software, use a disposable VM.
 
 ## Limitations
