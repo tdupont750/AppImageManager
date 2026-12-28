@@ -19,7 +19,7 @@ Everything for an app lives in `~/.var/img/<app-id>/`. Set `AIM_ROOT` to use a d
 | `policy` | Not mounted (saved settings, out of the app's reach) | Until `config reset`; `remove app-only` deletes only `net` |
 | `icon.png` | Not mounted (icon of the menu entry) | Until `desktop remove` or `remove` |
 | `config` | `~/.config` | Persistent |
-| `data` | `~/.local/share` | Persistent |
+| `data` | `~/.local/share`, and its host path (for [drag and drop](sandbox.md#limitations)) | Persistent |
 | `state` | `~/.local/state` | Persistent |
 | `cache` | `~/.cache` | Persistent, see `--clear-cache` |
 | `tmp` | `/tmp` | Wiped at start and exit |

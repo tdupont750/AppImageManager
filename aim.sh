@@ -144,6 +144,8 @@ Everything after -- goes to the app.
   --gui-errors             Also show aim's own errors in a dialog
 
 - These options override saved settings, see: aim.sh config --help
+- A sandboxed app can open files dragged onto it only from its data directory.
+  Copy them there first: "$(aim.sh status <app-id> dir)/data"
 - An unsandboxed app takes only --dry-run and --gui-errors.
 EOF
     app_selection_help 'Without one, the only AppImage in the working directory is used.' \
@@ -1400,6 +1402,14 @@ build_sandbox_args() {
     --setenv APPDIR /app
     --setenv LANG "${LANG:-C.UTF-8}"
   )
+
+  # Also at its host path: a file dropped on the app arrives as that path. File
+  # managers may send it with symlinks resolved or not, so mount both.
+  local data_path data_real
+  data_path=$(realpath -ms -- "$dir/data") || die "cannot resolve $dir/data"
+  data_real=$(realpath -m -- "$dir/data") || die "cannot resolve $dir/data"
+  args+=(--bind "$dir/data" "$data_path")
+  [[ "$data_real" == "$data_path" ]] || args+=(--bind "$dir/data" "$data_real")
 
   # Merged-/usr layouts use symlinks; otherwise bind the real dirs.
   local p

@@ -89,6 +89,8 @@ Some apps do not work in a sandbox. `aim add unsandboxed` stores and runs the or
 
 Everything for an app lives in `~/.var/img/<app-id>/`, set `AIM_ROOT` to change the base. Nothing in your real home is touched. See [docs/storage.md](docs/storage.md).
 
+To open a file in a sandboxed app, copy it into `~/.var/img/<app-id>/data/`, then drag it onto the app from there. Files dragged from elsewhere do not open.
+
 ### Updates and rollback
 
 `update` checks the new file before replacing anything and keeps one previous version; `rollback` swaps back. Data is not rolled back. See [docs/storage.md](docs/storage.md#updating).

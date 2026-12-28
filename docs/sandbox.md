@@ -17,6 +17,7 @@ None of this applies to [unsandboxed apps](unsandboxed.md).
 | Resource | Access |
 |---|---|
 | Host home directory | None |
+| The app's own `data` directory | Read-write, as `~/.local/share` and at its host path |
 | `/usr`, system libraries, selected `/etc` files | Read-only |
 | Network | None, unless `--net` or a saved `net yes` |
 | Wayland, PipeWire, PulseAudio | Individual sockets, on by default |
@@ -30,6 +31,7 @@ None of this applies to [unsandboxed apps](unsandboxed.md).
 - **One malicious unsandboxed app defeats the sandbox of all others**: it can change their files and saved settings, and this script.
 - An AppImage is never executed outside the sandbox, except by `run` for an unsandboxed app. `add` and `update` unpack it with `unsquashfs`, and refuse to work without it.
 - **X11 has no isolation between clients.** An app with `--x11` can read the contents of other windows, log keystrokes and send input to other apps, which is close to an escape from the sandbox. Prefer Wayland, and use `--x11` only for apps that need it. Only the socket of your own `DISPLAY` is bound (not `/tmp/.X11-unix`), plus a cookie for that display, not your `~/.Xauthority`. TCP displays (`host:0`) are not supported, and the cookie needs `xauth`.
+- The app's `data` directory is also mounted at its host path, so that files dragged from it open. This shows the app that path, which usually contains your username. The app can change or delete anything in `data`, so put only copies there.
 - PipeWire and PulseAudio access may let an app record from your microphone, not only play sound. Use `--no-audio` if it is not needed.
 - GPU access also exposes `/sys/devices` read-only, which reveals hardware details. Use `--no-gpu` if it is not needed.
 - Menu entries are generated, not copied from the AppImage. Its name, window class and icon are used, and all three can be faked: "(AppImage)" or "(AppImage, unsandboxed)" after the name tells an entry from a native app. Your desktop decodes the icon outside the sandbox; only PNG files up to 1 MiB and 1024x1024 are used, otherwise a generic icon.
@@ -43,4 +45,4 @@ The first, second and last apply only to sandboxed apps.
 - X11 is off by default, so X11-only apps will not start without `--x11`. Not tested against a real X server.
 - No D-Bus, so portals, notifications and file choosers that depend on it will not work.
 - Menu entries are tested only as files, not in a real Plasma session. Taskbar grouping depends on the window class the AppImage declares.
-- No way to share host files with an app. Copy them into its `data` directory instead.
+- No way to share other host files with an app. Copy them into its `data` directory (`~/.var/img/<app-id>/data`) instead. Dragging a file onto the app works only from there, since a drop passes only the file's host path. Not tested with a real desktop.
