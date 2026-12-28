@@ -31,11 +31,11 @@ OPT_NO_DESKTOP=0     # add
 OPT_YES=0            # update, --add-alias, --remove-alias
 OPT_REMOVE=""        # remove: app-only, data-only or purge
 OPT_STATUS_KEY=""    # status; empty = all of them
-OPT_ALL=0            # status; the full table, even if there is a default app
+OPT_ALL=0            # status: the full table, even if there is a default app; desktop refresh: all apps
 OPT_CONFIG_VERB=""   # config: set or reset
 OPT_CONFIG_KEY=""    # config; empty = every key (reset only)
 OPT_CONFIG_VALUE=""  # config set
-OPT_DESKTOP_VERB=""  # desktop: add, remove or explore
+OPT_DESKTOP_VERB=""  # desktop: add, refresh, remove or explore
 declare -A OPT_POLICY=()  # run; only the keys given as flags
 OPT_CLEAR_CACHE=0    # run
 OPT_DRY_RUN=0        # run
@@ -90,6 +90,7 @@ usage: aim.sh <command> [options]
   config set [<app-id>] <key> <yes|no>  Save a sandbox setting
   config reset [<app-id>] [<key>]       Forget one or all saved settings
   desktop add [<app-id>]                Add to the menu (add does it too)
+  desktop refresh [<app-id> | --all]    Rewrite existing menu entries
   desktop remove [<app-id>]             Remove from the menu
   desktop explore                       Open the folder of the menu entries
 
@@ -289,15 +290,24 @@ EOF
       ;;
     desktop) cat <<'EOF'
 usage: aim.sh desktop add [<app-id>]
+       aim.sh desktop refresh [<app-id> | --all]
        aim.sh desktop remove [<app-id>]
        aim.sh desktop explore
 
-Add an installed app to the application menu, or remove it from there. explore
-opens the directory of the menu entries in your default file manager.
+Manage the application menu entries of installed apps.
+
+  add      Add an app to the menu, or rewrite its entry
+  refresh  Rewrite an entry that exists, never add one
+  remove   Remove an app from the menu
+  explore  Open the directory of the entries in your default file manager
+
+  --all  Refresh the entries of all apps. Apps without one are skipped.
 
 - The menu entry runs the app with its saved settings, see:
   aim.sh config --help
-- Run add again to refresh the entry, e.g. after moving this script.
+- If you move this script, run refresh --all: the entries contain its path.
+- add and refresh overwrite changes you made to an entry, and so do update and
+  rollback.
 - explore takes no app-id: all apps share the directory, also those not
   installed by aim. The entries of aim are named aim-<app-id>.desktop. It needs
   xdg-open.
@@ -427,7 +437,7 @@ parse_args() {
       "update -y"|"update --yes") OPT_YES=1 ;;
       "--add-alias -y"|"--add-alias --yes") OPT_YES=1 ;;
       "--remove-alias -y"|"--remove-alias --yes") OPT_YES=1 ;;
-      "status --all") OPT_ALL=1 ;;
+      "status --all"|"desktop --all") OPT_ALL=1 ;;
       "run --net"|"run --wayland"|"run --x11"|"run --audio"|"run --gpu")
         OPT_POLICY[${1#--}]=yes ;;
       "run --no-net"|"run --no-wayland"|"run --no-x11"|"run --no-audio"|"run --no-gpu")
@@ -529,13 +539,21 @@ parse_args() {
       ;;
     desktop)
       OPT_DESKTOP_VERB=${pos[0]:-}
+      ((!OPT_ALL)) || [[ "$OPT_DESKTOP_VERB" == refresh ]] \
+        || usage_error "--all works only with desktop refresh"
       case "$OPT_DESKTOP_VERB" in
         add|remove) ;;
+        refresh)
+          if ((OPT_ALL)); then
+            ((n == 1)) || usage_error "desktop refresh --all takes no app: ${pos[1]}"
+            return 0
+          fi
+          ;;
         explore)
           ((n == 1)) || usage_error "desktop explore takes no app: ${pos[1]}"
           return 0
           ;;
-        *) usage_error "desktop needs add, remove or explore, got: '$OPT_DESKTOP_VERB'" ;;
+        *) usage_error "desktop needs add, refresh, remove or explore, got: '$OPT_DESKTOP_VERB'" ;;
       esac
       ((n <= 2)) || usage_error "unexpected argument for desktop $OPT_DESKTOP_VERB: ${pos[2]}"
       if ((n == 2)); then
@@ -1672,7 +1690,7 @@ write_desktop_entry() {
   local id=$1 entry dir root script
   entry=$(desktop_file "$id")
   if [[ -e "$entry" || -L "$entry" ]] && ! owns_desktop_entry "$id"; then
-    die "$entry was not created for this app, leaving it alone"
+    die "$entry was not created for this app in $AIM_ROOT, leaving it alone; if you moved that directory, delete the entry and run: aim.sh desktop add $id"
   fi
   root=$(realpath -m -- "$AIM_ROOT") || die "cannot resolve $AIM_ROOT"
   dir=$(realpath -e -- "$AIM_ROOT/$id") || die "cannot resolve $AIM_ROOT/$id"
@@ -1778,16 +1796,48 @@ delete_desktop_entry() {
   rm -f -- "$AIM_ROOT/$1/icon.png"
 }
 
+# Rewrite the entries of all installed apps that have one. An app that fails does
+# not keep the others from being refreshed.
+refresh_all_desktop_entries() {
+  local id entry found=0 failed=0
+  local -a ids
+  mapfile -t ids < <(cmd_list)
+  for id in "${ids[@]}"; do
+    (check_id "$id") || { failed=1; continue; }
+    entry=$(desktop_file "$id")
+    if owns_desktop_entry "$id"; then
+      found=1
+      # A subshell: it may die, and sets a trap.
+      if (write_desktop_entry "$id"); then
+        echo "wrote $entry"
+      else
+        warn "could not refresh the menu entry of $id"
+        failed=1
+      fi
+    elif [[ -e "$entry" || -L "$entry" ]]; then
+      warn "$entry was not created for $id in $AIM_ROOT, skipping it"
+    fi
+  done
+  ((found)) || echo "no menu entries to refresh"
+  ((!failed)) || die "not all menu entries were refreshed"
+}
+
 cmd_desktop() {
   local id=$OPT_ID entry
+  if ((OPT_ALL)); then
+    refresh_all_desktop_entries
+    return 0
+  fi
   if [[ "$OPT_DESKTOP_VERB" == explore ]]; then
     entry=$(desktop_dir)
     [[ -d "$entry" ]] || die "there are no menu entries yet: no directory $entry"
     open_dir "$entry"
   fi
   entry=$(desktop_file "$id")
-  if [[ "$OPT_DESKTOP_VERB" == add ]]; then
+  if [[ "$OPT_DESKTOP_VERB" == add || "$OPT_DESKTOP_VERB" == refresh ]]; then
     [[ "$(app_mode "$AIM_ROOT/$id/app")" == *sandboxed ]] || die "$id is not installed (aim.sh add)"
+    [[ "$OPT_DESKTOP_VERB" == add || -e "$entry" || -L "$entry" ]] \
+      || die "$id has no menu entry; to add one: aim.sh desktop add $id"
     write_desktop_entry "$id"
     echo "wrote $entry"
   elif owns_desktop_entry "$id"; then

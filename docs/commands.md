@@ -21,12 +21,13 @@
 To start an app from the application menu (KDE and other desktops):
 
 ```bash
-./aim.sh desktop add org.example.Editor       # add it, or refresh its entry
+./aim.sh desktop add org.example.Editor       # add it, or rewrite its entry
+./aim.sh desktop refresh --all                # rewrite all existing entries, or give an app-id
 ./aim.sh desktop remove org.example.Editor    # remove it again
 ./aim.sh desktop explore                      # open the directory of the entries
 ```
 
-`add` creates the entry itself unless you pass `--no-desktop`; if the entry cannot be written, the app is still added, with a warning. The entry runs the app with its [saved settings](sandbox.md#saved-settings), so use `config set` to change what it may access. `update` and `rollback` refresh the entry, `remove` deletes it. If you move the script, run `desktop add` again. `desktop explore` takes no app-id, since all entries are in one directory, which other programs use too; those of aim are named `aim-<app-id>.desktop`. The paths of the script and of the storage directory may contain only ASCII letters, digits, spaces and `_./@+,:~-`.
+`add` creates the entry itself unless you pass `--no-desktop`; if the entry cannot be written, the app is still added, with a warning. The entry runs the app with its [saved settings](sandbox.md#saved-settings), so use `config set` to change what it may access. `update` and `rollback` refresh the entry, `remove` deletes it. If you move the script, run `desktop refresh --all`: the entries contain its path. `refresh` only rewrites entries that exist, so it does not bring back one you removed. Changes you made to an entry yourself are lost whenever it is rewritten. If you move the storage directory, aim no longer recognizes its entries: delete them, then run `desktop add` for each app. `desktop explore` takes no app-id, since all entries are in one directory, which other programs use too; those of aim are named `aim-<app-id>.desktop`. The paths of the script and of the storage directory may contain only ASCII letters, digits, spaces and `_./@+,:~-`.
 
 To type `aim` instead of the script's path:
 

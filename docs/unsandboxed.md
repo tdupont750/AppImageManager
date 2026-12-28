@@ -8,5 +8,5 @@
 - The app keeps its data in your real home directory. `remove` does not delete that, not even `remove purge`.
 - Most AppImages need FUSE to start, older ones the library `libfuse.so.2`. If it is missing, try `APPIMAGE_EXTRACT_AND_RUN=1 ./aim.sh run <app-id>`, which starts more slowly.
 - If an app updates itself, aim does not ask, and `rollback` returns to the version before the last `aim.sh update`.
-- `add`, `update` and `desktop add` never execute the image. If they cannot read its metadata, the app-id comes from the file name, and the menu entry gets a generic name and icon.
+- `add`, `update`, `desktop add` and `desktop refresh` never execute the image. If they cannot read its metadata, the app-id comes from the file name, and the menu entry gets a generic name and icon.
 - Without `unsquashfs`, `rollback` still works, but warns and leaves the menu entry as it was.

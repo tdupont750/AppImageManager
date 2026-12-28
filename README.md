@@ -66,6 +66,7 @@ usage: aim.sh <command> [options]
   config set [<app-id>] <key> <yes|no>  Save a sandbox setting
   config reset [<app-id>] [<key>]       Forget one or all saved settings
   desktop add [<app-id>]                Add to the menu (add does it too)
+  desktop refresh [<app-id> | --all]    Rewrite existing menu entries
   desktop remove [<app-id>]             Remove from the menu
   desktop explore                       Open the folder of the menu entries
 
