@@ -18,7 +18,7 @@ AppImage Manager (or `aim` for millennials) is a way to manage AppImages by "ins
 - `bwrap` (package `bubblewrap`), not needed for unsandboxed apps
 - `flock` (package `util-linux`)
 - `unsquashfs` (package `squashfs-tools`)
-- `xdg-open` (package `xdg-utils`), only for `aim explore`
+- `xdg-open` (package `xdg-utils`), only for `aim explore` and `aim desktop explore`
 
 ## Getting started
 
@@ -67,6 +67,7 @@ usage: aim.sh <command> [options]
   config reset [<app-id>] [<key>]       Forget one or all saved settings
   desktop add [<app-id>]                Add to the menu (add does it too)
   desktop remove [<app-id>]             Remove from the menu
+  desktop explore                       Open the folder of the menu entries
 
   --add-alias, --remove-alias           Manage the shell alias "aim"
 ```

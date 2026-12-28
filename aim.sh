@@ -35,7 +35,7 @@ OPT_ALL=0            # status; the full table, even if there is a default app
 OPT_CONFIG_VERB=""   # config: set or reset
 OPT_CONFIG_KEY=""    # config; empty = every key (reset only)
 OPT_CONFIG_VALUE=""  # config set
-OPT_DESKTOP_VERB=""  # desktop: add or remove
+OPT_DESKTOP_VERB=""  # desktop: add, remove or explore
 declare -A OPT_POLICY=()  # run; only the keys given as flags
 OPT_CLEAR_CACHE=0    # run
 OPT_DRY_RUN=0        # run
@@ -91,6 +91,7 @@ usage: aim.sh <command> [options]
   config reset [<app-id>] [<key>]       Forget one or all saved settings
   desktop add [<app-id>]                Add to the menu (add does it too)
   desktop remove [<app-id>]             Remove from the menu
+  desktop explore                       Open the folder of the menu entries
 
   --add-alias, --remove-alias           Manage the shell alias "aim"
 
@@ -289,12 +290,17 @@ EOF
     desktop) cat <<'EOF'
 usage: aim.sh desktop add [<app-id>]
        aim.sh desktop remove [<app-id>]
+       aim.sh desktop explore
 
-Add an installed app to the application menu, or remove it from there.
+Add an installed app to the application menu, or remove it from there. explore
+opens the directory of the menu entries in your default file manager.
 
 - The menu entry runs the app with its saved settings, see:
   aim.sh config --help
 - Run add again to refresh the entry, e.g. after moving this script.
+- explore takes no app-id: all apps share the directory, also those not
+  installed by aim. The entries of aim are named aim-<app-id>.desktop. It needs
+  xdg-open.
 EOF
     app_selection_help 'Without one, the only AppImage in the working directory is used.' \
       'It never asks.'
@@ -523,8 +529,14 @@ parse_args() {
       ;;
     desktop)
       OPT_DESKTOP_VERB=${pos[0]:-}
-      [[ "$OPT_DESKTOP_VERB" == add || "$OPT_DESKTOP_VERB" == remove ]] \
-        || usage_error "desktop needs add or remove, got: '$OPT_DESKTOP_VERB'"
+      case "$OPT_DESKTOP_VERB" in
+        add|remove) ;;
+        explore)
+          ((n == 1)) || usage_error "desktop explore takes no app: ${pos[1]}"
+          return 0
+          ;;
+        *) usage_error "desktop needs add, remove or explore, got: '$OPT_DESKTOP_VERB'" ;;
+      esac
       ((n <= 2)) || usage_error "unexpected argument for desktop $OPT_DESKTOP_VERB: ${pos[2]}"
       if ((n == 2)); then
         set_target "${pos[1]}"
@@ -1239,17 +1251,23 @@ cmd_status() {
 
 # ── Command: explore ─────────────────────────────────────────────────────────
 
+# Open directory $1 in the default file manager. Does not return.
+open_dir() {
+  local path
+  command -v xdg-open >/dev/null 2>&1 || die "xdg-open not found (package xdg-utils)"
+  path=$(realpath -- "$1") || die "cannot resolve $1"
+  exec xdg-open "$path"
+}
+
 cmd_explore() {
-  local id=$OPT_ID path
+  local id=$OPT_ID
   local dir="$AIM_ROOT/$id"
   [[ -d "$dir" ]] || die "unknown app: $id"
   # It may have one, left by a sandboxed app of the same id.
   [[ "$(app_mode "$dir/app")" != unsandboxed ]] \
     || die "$id is unsandboxed, it does not use its data directory"
   [[ -d "$dir/data" ]] || die "$id has no data directory; run creates it"
-  command -v xdg-open >/dev/null 2>&1 || die "xdg-open not found (package xdg-utils)"
-  path=$(realpath -- "$dir/data") || die "cannot resolve $dir/data"
-  exec xdg-open "$path"
+  open_dir "$dir/data"
 }
 
 # ── Command: remove ──────────────────────────────────────────────────────────
@@ -1573,13 +1591,16 @@ cmd_config() {
 
 script_path() { realpath -- "${BASH_SOURCE[0]}"; }
 
-# The prefix keeps an image that claims, say, org.kde.dolphin from replacing the
-# menu entry of the real one.
-desktop_file() {
+# The directory of the menu entries, shared with other programs.
+desktop_dir() {
   local base=${XDG_DATA_HOME:-}
   [[ "$base" == /* ]] || base="$HOME/.local/share"
-  echo "$base/applications/aim-$1.desktop"
+  echo "$base/applications"
 }
+
+# The prefix keeps an image that claims, say, org.kde.dolphin from replacing the
+# menu entry of the real one.
+desktop_file() { echo "$(desktop_dir)/aim-$1.desktop"; }
 
 # True if the entry of app $1 was written by us for this very app directory.
 # Another AIM_ROOT may have an app with the same id.
@@ -1759,6 +1780,11 @@ delete_desktop_entry() {
 
 cmd_desktop() {
   local id=$OPT_ID entry
+  if [[ "$OPT_DESKTOP_VERB" == explore ]]; then
+    entry=$(desktop_dir)
+    [[ -d "$entry" ]] || die "there are no menu entries yet: no directory $entry"
+    open_dir "$entry"
+  fi
   entry=$(desktop_file "$id")
   if [[ "$OPT_DESKTOP_VERB" == add ]]; then
     [[ "$(app_mode "$AIM_ROOT/$id/app")" == *sandboxed ]] || die "$id is not installed (aim.sh add)"
