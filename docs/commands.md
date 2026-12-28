@@ -11,6 +11,7 @@
 ./aim.sh list
 ./aim.sh status --all                                 # setup and all apps
 ./aim.sh status org.example.Editor                    # one app and its sandbox settings
+./aim.sh explore org.example.Editor                   # open its data in the file manager
 ./aim.sh config set org.example.Editor net yes        # save a setting for later runs
 ./aim.sh config reset org.example.Editor net          # forget it
 ./aim.sh remove app-only org.example.Editor              # keeps app data
@@ -74,7 +75,7 @@ cd ~/Downloads && aim add && aim run             # nothing: the only AppImage he
 
 **Nothing**: commands use the AppImage in the working directory, provided there is exactly one, and print which one that is. `status` shows everything instead if there is no AppImage or more than one; `status --all` always does. `status net` and `config reset net` mean the key `net`, so app-ids must not be the name of a `status` key.
 
-**When it asks.** A file or a part of an id could name the wrong app, and the working directory's file could claim another app's id. `rollback`, `remove` and `config` therefore ask first, unless the id was given in full. `add unsandboxed` asks first if you did not name the file. `run`, `status` and `desktop` never ask. `--yes` does not exist for `rollback`, `remove` and `config`, and does not skip this.
+**When it asks.** A file or a part of an id could name the wrong app, and the working directory's file could claim another app's id. `rollback`, `remove` and `config` therefore ask first, unless the id was given in full. `add unsandboxed` asks first if you did not name the file. `run`, `status`, `explore` and `desktop` never ask. `--yes` does not exist for `rollback`, `remove` and `config`, and does not skip this.
 
 - `remove data-only` and `remove purge` have you type the id, which must be exact. `data-only` is refused while the app runs.
 - `update --yes` needs the file, and an exact id (for an unsandboxed app, as before).

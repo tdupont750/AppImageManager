@@ -18,6 +18,7 @@ AppImage Manager (or `aim` for millennials) is a way to manage AppImages by "ins
 - `bwrap` (package `bubblewrap`), not needed for unsandboxed apps
 - `flock` (package `util-linux`)
 - `unsquashfs` (package `squashfs-tools`)
+- `xdg-open` (package `xdg-utils`), only for `aim explore`
 
 ## Getting started
 
@@ -61,6 +62,7 @@ usage: aim.sh <command> [options]
 
   list                                  List installed apps
   status [<app-id>] [<key>]             Show the setup, or one app
+  explore [<app-id>]                    Open its data in the file manager
   config set [<app-id>] <key> <yes|no>  Save a sandbox setting
   config reset [<app-id>] [<key>]       Forget one or all saved settings
   desktop add [<app-id>]                Add to the menu (add does it too)
@@ -89,7 +91,7 @@ Some apps do not work in a sandbox. `aim add unsandboxed` stores and runs the or
 
 Everything for an app lives in `~/.var/img/<app-id>/`, set `AIM_ROOT` to change the base. Nothing in your real home is touched. See [docs/storage.md](docs/storage.md).
 
-To open a file in a sandboxed app, copy it into `~/.var/img/<app-id>/data/`, then drag it onto the app from there. Files dragged from elsewhere do not open.
+To open a file in a sandboxed app, copy it into `~/.var/img/<app-id>/data/` (`aim explore <app>` opens it in your file manager), then drag it onto the app from there. Files dragged from elsewhere do not open.
 
 ### Updates and rollback
 

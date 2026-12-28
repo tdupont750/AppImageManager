@@ -86,6 +86,7 @@ usage: aim.sh <command> [options]
 
   list                                  List installed apps
   status [<app-id>] [<key>]             Show the setup, or one app
+  explore [<app-id>]                    Open its data in the file manager
   config set [<app-id>] <key> <yes|no>  Save a sandbox setting
   config reset [<app-id>] [<key>]       Forget one or all saved settings
   desktop add [<app-id>]                Add to the menu (add does it too)
@@ -145,7 +146,7 @@ Everything after -- goes to the app.
 
 - These options override saved settings, see: aim.sh config --help
 - A sandboxed app can open files dragged onto it only from its data directory.
-  Copy them there first: "$(aim.sh status <app-id> dir)/data"
+  Copy them there first, see: aim.sh explore --help
 - An unsandboxed app takes only --dry-run and --gui-errors.
 EOF
     app_selection_help 'Without one, the only AppImage in the working directory is used.' \
@@ -248,6 +249,22 @@ EOF
     app_selection_help 'It never asks. With a key, <app-id> must be exact, so that scripts get what' \
       'they ask for.'
       ;;
+    explore) cat <<'EOF'
+usage: aim.sh explore [<app-id>]
+
+Open an app's data directory in your default file manager. Files can be dragged
+onto a sandboxed app only from there.
+
+- The directory is the app's ~/.local/share. Its settings and cache are not in
+  it.
+- The app controls what is in it: do not start programs or scripts from there,
+  and beware of links, which can point to your own files.
+- Not for unsandboxed apps, which do not use it.
+- Needs xdg-open.
+EOF
+    app_selection_help 'Without one, the only AppImage in the working directory is used.' \
+      'It never asks. An app removed with app-only needs the full id or a file.'
+      ;;
     config) cat <<'EOF'
 usage: aim.sh config set [<app-id>] <key> <yes|no>
        aim.sh config reset [<app-id>] [<key>]
@@ -307,7 +324,7 @@ check_id() {
 
 is_command() {
   case "$1" in
-    add|update|rollback|run|config|desktop|list|status|remove) ;;
+    add|update|rollback|run|config|desktop|list|status|explore|remove) ;;
     --add-alias|--remove-alias) ;;
     *) return 1 ;;
   esac
@@ -459,7 +476,7 @@ parse_args() {
         OPT_ID=${pos[1]}
       fi
       ;;
-    rollback|run|remove)
+    rollback|run|explore|remove)
       if ((n > 1)); then
         [[ "$COMMAND" != run ]] || usage_error "unexpected argument: ${pos[1]}; app arguments go after --"
         usage_error "unexpected argument for $COMMAND: ${pos[1]}"
@@ -1220,6 +1237,21 @@ cmd_status() {
   fi
 }
 
+# ── Command: explore ─────────────────────────────────────────────────────────
+
+cmd_explore() {
+  local id=$OPT_ID path
+  local dir="$AIM_ROOT/$id"
+  [[ -d "$dir" ]] || die "unknown app: $id"
+  # It may have one, left by a sandboxed app of the same id.
+  [[ "$(app_mode "$dir/app")" != unsandboxed ]] \
+    || die "$id is unsandboxed, it does not use its data directory"
+  [[ -d "$dir/data" ]] || die "$id has no data directory; run creates it"
+  command -v xdg-open >/dev/null 2>&1 || die "xdg-open not found (package xdg-utils)"
+  path=$(realpath -- "$dir/data") || die "cannot resolve $dir/data"
+  exec xdg-open "$path"
+}
+
 # ── Command: remove ──────────────────────────────────────────────────────────
 
 cmd_remove() {
@@ -1892,6 +1924,7 @@ main() {
     desktop) cmd_desktop ;;
     list) cmd_list ;;
     status) cmd_status ;;
+    explore) cmd_explore ;;
     remove) cmd_remove ;;
     --add-alias) cmd_add_alias ;;
     --remove-alias) cmd_remove_alias ;;
