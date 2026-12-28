@@ -87,6 +87,7 @@ cd ~/Downloads && aim add && aim run             # nothing: the only AppImage he
 |---|---|
 | `--net`, `--no-net` | Network access (default: no) |
 | `--wayland`, `--no-wayland` | Wayland socket (default: yes) |
+| `--x11`, `--no-x11` | X11 socket of the local display. X11 has no isolation between clients (default: no) |
 | `--audio`, `--no-audio` | PipeWire and PulseAudio sockets (default: yes) |
 | `--gpu`, `--no-gpu` | `/dev/dri` and related `/sys` paths (default: yes) |
 | `--clear-cache` | Empty the app's cache before starting |
@@ -95,4 +96,4 @@ cd ~/Downloads && aim add && aim run             # nothing: the only AppImage he
 
 Options go after the command. Unknown options and extra arguments are errors (exit status 2), and nothing is changed. `aim.sh --help` prints an overview; `aim.sh <command> --help` or `aim.sh help <command>` explains one command and its options.
 
-`status <app-id> <key>` prints a single value for use in scripts. Keys: `dir`, `installed`, `sandbox`, `rollback`, `desktop`, `net`, `wayland`, `audio`, `gpu`. All but `dir` are `yes` or `no`; the last four are what `run` uses without options, and are an error for unsandboxed apps. `sandbox` is an error if the app is not installed.
+`status <app-id> <key>` prints a single value for use in scripts. Keys: `dir`, `installed`, `sandbox`, `rollback`, `desktop`, `net`, `wayland`, `x11`, `audio`, `gpu`. All but `dir` are `yes` or `no`; the last five are what `run` uses without options, and are an error for unsandboxed apps. `sandbox` is an error if the app is not installed.

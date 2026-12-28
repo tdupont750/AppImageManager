@@ -75,7 +75,7 @@ usage: aim.sh <command> [options]
 
 ### Sandbox
 
-A sandboxed app sees a read-only copy of itself, the system libraries, and its own storage. Wayland, audio and GPU are on by default; network is off. Details and the full policy: [docs/sandbox.md](docs/sandbox.md).
+A sandboxed app sees a read-only copy of itself, the system libraries, and its own storage. Wayland, audio and GPU are on by default; network and X11 are off. Details and the full policy: [docs/sandbox.md](docs/sandbox.md).
 
 ### Saved settings
 

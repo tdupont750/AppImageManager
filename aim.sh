@@ -8,7 +8,7 @@
 # image from add unsandboxed, runs directly on the host).
 #
 # Future work: separate unprivileged Linux account, seccomp, landlock,
-# resource limits, X11/D-Bus (deliberately not supported).
+# resource limits, D-Bus (deliberately not supported).
 
 set -euo pipefail
 
@@ -43,8 +43,8 @@ OPT_GUI_ERRORS=0     # run
 APP_ARGS=()          # run; everything after --
 
 # Sandbox settings, each yes or no.
-POLICY_KEYS=(net wayland audio gpu)
-declare -rA POLICY_DEFAULT=([net]=no [wayland]=yes [audio]=yes [gpu]=yes)
+POLICY_KEYS=(net wayland x11 audio gpu)
+declare -rA POLICY_DEFAULT=([net]=no [wayland]=yes [x11]=no [audio]=yes [gpu]=yes)
 declare -A POLICY=()         # effective values, set by resolve_policy
 declare -A POLICY_SOURCE=()  # flag, saved or default; set by resolve_policy
 
@@ -133,6 +133,9 @@ Everything after -- goes to the app.
   --net, --no-net          Network access, including services on localhost and
                            your LAN (default: no)
   --wayland, --no-wayland  Wayland socket (default: yes)
+  --x11, --no-x11          X11 socket. X11 has no isolation between clients: the
+                           app can read other windows and keystrokes and send
+                           input to them (default: no)
   --audio, --no-audio      Audio sockets, may include the microphone
                            (default: yes)
   --gpu, --no-gpu          GPU devices (default: yes)
@@ -236,7 +239,8 @@ With a key, print only its value, for use in scripts:
   sandbox                   yes, or no for an unsandboxed app
   rollback                  yes if there is a previous version
   desktop                   yes if it is in the application menu
-  net, wayland, audio, gpu  What run uses without options, yes or no. Not for
+  net, wayland, x11, audio, gpu
+                            What run uses without options, yes or no. Not for
                             unsandboxed apps.
 EOF
     app_selection_help 'It never asks. With a key, <app-id> must be exact, so that scripts get what' \
@@ -252,6 +256,8 @@ Without a key, reset forgets all saved settings.
 keys:
   net      Network access (default: no). With "yes", EVERY run has it.
   wayland  Wayland socket (default: yes)
+  x11      X11 socket (default: no). With "yes", EVERY run lets the app read
+           other windows and keystrokes and send input to them.
   audio    Audio sockets, may include the microphone (default: yes)
   gpu      GPU devices (default: yes)
 
@@ -307,7 +313,7 @@ is_command() {
 
 is_policy_key() {
   case "$1" in
-    net|wayland|audio|gpu) ;;
+    net|wayland|x11|audio|gpu) ;;
     *) return 1 ;;
   esac
 }
@@ -320,7 +326,7 @@ is_status_key() {
 }
 
 check_policy_key() {
-  is_policy_key "$1" || usage_error "unknown setting: '$1'; use net, wayland, audio or gpu"
+  is_policy_key "$1" || usage_error "unknown setting: '$1'; use net, wayland, x11, audio or gpu"
 }
 
 # True if $1 names an AppImage file, not an app-id. Must not look at the disk:
@@ -397,9 +403,9 @@ parse_args() {
       "--add-alias -y"|"--add-alias --yes") OPT_YES=1 ;;
       "--remove-alias -y"|"--remove-alias --yes") OPT_YES=1 ;;
       "status --all") OPT_ALL=1 ;;
-      "run --net"|"run --wayland"|"run --audio"|"run --gpu")
+      "run --net"|"run --wayland"|"run --x11"|"run --audio"|"run --gpu")
         OPT_POLICY[${1#--}]=yes ;;
-      "run --no-net"|"run --no-wayland"|"run --no-audio"|"run --no-gpu")
+      "run --no-net"|"run --no-wayland"|"run --no-x11"|"run --no-audio"|"run --no-gpu")
         OPT_POLICY[${1#--no-}]=no ;;
       "run --clear-cache") OPT_CLEAR_CACHE=1 ;;
       "run --dry-run") OPT_DRY_RUN=1 ;;
@@ -521,7 +527,7 @@ parse_args() {
         set_target "${pos[0]}"
         if ((n == 2)); then
           is_status_key "${pos[1]}" \
-            || usage_error "unknown status key: ${pos[1]}; use dir, installed, sandbox, rollback, desktop, net, wayland, audio or gpu"
+            || usage_error "unknown status key: ${pos[1]}; use dir, installed, sandbox, rollback, desktop, net, wayland, x11, audio or gpu"
           OPT_STATUS_KEY=${pos[1]}
         fi
       fi
@@ -1243,15 +1249,18 @@ cmd_remove() {
       echo "deleted the data and saved settings of $id (the app is kept)"
       ;;
     app-only)
-      # A saved net is the only setting that can grant more than its default, so
-      # it must not wait for whatever is added under this id next. The others
-      # are kept: dropping a saved "audio no" would turn audio back on.
-      local net="" rc=0 saved
-      net=$(read_saved "$dir" net) || rc=$?
-      if ((rc != 1)) && [[ -d "$dir/policy" && ! -L "$dir/policy" ]]; then
-        rm -rf -- "$dir/policy/net"
-        echo "forgot saved setting net=${net:-invalid}"
-      fi
+      # A saved net or x11 grants more than its default, so it must not wait
+      # for whatever is added under this id next. The others are kept: dropping
+      # a saved "audio no" would turn audio back on.
+      local key val rc saved
+      for key in net x11; do
+        rc=0
+        val=$(read_saved "$dir" "$key") || rc=$?
+        if ((rc != 1)) && [[ -d "$dir/policy" && ! -L "$dir/policy" ]]; then
+          rm -rf -- "$dir/policy/$key"
+          echo "forgot saved setting $key=${val:-invalid}"
+        fi
+      done
       delete_desktop_entry "$id"
       rm -rf -- "$dir/app" "$dir/app.old" "$dir/app.new"
       echo "removed binaries of $id (data kept in $dir; to delete it: aim.sh remove data-only $id)"
@@ -1333,6 +1342,30 @@ has_pulse()    { [[ -S "$(host_runtime_dir)/pulse/native" ]]; }
 has_audio()    { has_pipewire || has_pulse; }
 has_gpu()      { [[ -d /dev/dri ]]; }
 
+# Local displays only (":N" or ":N.M"): the sandbox has no network, so a TCP
+# display could not be reached. Prints the display number.
+x11_display_number() {
+  local re='^:([0-9]+)(\.[0-9]+)?$'
+  [[ "${DISPLAY:-}" =~ $re ]] && echo "${BASH_REMATCH[1]}"
+}
+has_x11() {
+  local n
+  n=$(x11_display_number) && [[ -S "/tmp/.X11-unix/X$n" ]]
+}
+# True if xauth finds a cookie for the display. Read-only.
+x11_cookie_available() {
+  command -v xauth >/dev/null 2>&1 \
+    && [[ -n "$(xauth nlist "$DISPLAY" 2>/dev/null)" ]]
+}
+# Write only the cookie of this display to $1, valid for any host name (the
+# sandbox has its own). Never bind the user's whole Xauthority file.
+write_x11_cookie() {
+  local data
+  data=$(xauth nlist "$DISPLAY" | sed 's/^..../ffff/') || return 1
+  (umask 077; : > "$1"; echo "$data" | xauth -f "$1" nmerge - 2>/dev/null) \
+    && [[ -s "$1" ]]
+}
+
 # Set SANDBOX_ARGS for the app in $1, from POLICY (see resolve_policy).
 # Must not write to disk: --dry-run depends on it.
 build_sandbox_args() {
@@ -1401,6 +1434,23 @@ build_sandbox_args() {
     fi
   fi
 
+  # Only the one socket, never /tmp/.X11-unix: other displays stay hidden.
+  # The cookie file is written by cmd_run, outside every mounted directory.
+  if [[ "${POLICY[x11]}" == yes ]]; then
+    if has_x11; then
+      local xn
+      xn=$(x11_display_number)
+      args+=(--ro-bind "/tmp/.X11-unix/X$xn" "/tmp/.X11-unix/X$xn"
+             --setenv DISPLAY ":$xn")
+      if x11_cookie_available; then
+        args+=(--ro-bind "$dir/runtime/Xauthority" "$rt/Xauthority"
+               --setenv XAUTHORITY "$rt/Xauthority")
+      fi
+    else
+      warn "no local X11 socket for DISPLAY='${DISPLAY:-}'"
+    fi
+  fi
+
   if [[ "${POLICY[audio]}" == yes ]]; then
     local found=0
     if has_pipewire; then
@@ -1455,6 +1505,8 @@ cmd_config() {
     echo "$id: saved $key=$value"
     [[ "$key=$value" != net=yes ]] \
       || echo "every run of $id now has network access, unless --no-net is given"
+    [[ "$key=$value" != x11=yes ]] \
+      || echo "every run of $id now has X11 access, unless --no-x11 is given"
     return 0
   fi
 
@@ -1707,6 +1759,9 @@ cmd_run() {
   if [[ "${POLICY[net]} ${POLICY_SOURCE[net]}" == "yes saved" ]]; then
     echo "aim: network access allowed by saved setting" >&2
   fi
+  if [[ "${POLICY[x11]} ${POLICY_SOURCE[x11]}" == "yes saved" ]]; then
+    echo "aim: X11 access allowed by saved setting" >&2
+  fi
 
   if ((OPT_DRY_RUN)); then
     build_sandbox_args "$dir"
@@ -1733,6 +1788,10 @@ cmd_run() {
   rm -rf -- "$dir/runtime" "$dir/tmp"
   ((!OPT_CLEAR_CACHE)) || rm -rf -- "$dir/cache"
   mkdir -p "$dir"/{config,data,cache,state,runtime,tmp}
+
+  if [[ "${POLICY[x11]}" == yes ]] && has_x11 && x11_cookie_available; then
+    write_x11_cookie "$dir/runtime/Xauthority" || die "could not write the X11 cookie"
+  fi
 
   build_sandbox_args "$dir"
   # No exec: the trap must run after the app exits.
